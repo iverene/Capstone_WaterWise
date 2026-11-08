@@ -28,12 +28,7 @@ export function getJwtSecret() {
   return secret;
 }
 
-const DEFAULT_ACCESS_TOKEN_DURATION_BY_ROLE = {
-  consumer: "10m",
-  "meter-reader": "8h",
-  admin: "10m",
-  "super-admin": "10m",
-};
+const DEFAULT_ACCESS_TOKEN_DURATION = "10m";
 
 // Absolute refresh window from first login per role (auto-logout after this).
 const DEFAULT_REFRESH_TOKEN_DURATION_BY_ROLE = {
@@ -86,13 +81,17 @@ function readPositiveInt(envName, fallback, min, max) {
 }
 
 export function getAccessTokenDuration(role) {
-  const fallback = DEFAULT_ACCESS_TOKEN_DURATION_BY_ROLE[role] ?? "1h";
-  const envName = ACCESS_TOKEN_DURATION_ENV_BY_ROLE[role];
-  const raw = envName ? (process.env[envName] ?? "").trim() : "";
+  const fallback = DEFAULT_ACCESS_TOKEN_DURATION;
+  const roleEnvName = ACCESS_TOKEN_DURATION_ENV_BY_ROLE[role];
+  const roleOverride = roleEnvName ? (process.env[roleEnvName] ?? "").trim() : "";
+  const sharedValue = (process.env.JWT_EXPIRES ?? "").trim();
+  const raw = roleOverride || sharedValue;
+  const envName = roleOverride ? roleEnvName : "JWT_EXPIRES";
   if (!raw) return fallback;
   if (!isValidJwtDuration(raw)) {
-    if (!warnedInvalidDurations.has(role)) {
-      warnedInvalidDurations.add(role);
+    const warningKey = `access-${role}-${envName}`;
+    if (!warnedInvalidDurations.has(warningKey)) {
+      warnedInvalidDurations.add(warningKey);
       console.warn(
         `Invalid ${envName} value "${raw}"; using default "${fallback}". ` +
           `Use seconds (e.g. 3600) or a duration string (e.g. 30m, 1h).`,

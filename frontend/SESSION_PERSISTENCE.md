@@ -9,8 +9,8 @@ a password, access token, refresh token, username, or profile details.
 
 Online authentication uses two HttpOnly cookies set by the backend:
 
-- `waterwise_session` contains the access JWT. Its meter-reader default is 8
-  hours (`JWT_EXPIRES_METER_READER=8h`).
+- `waterwise_session` contains the access JWT. Its default is 10 minutes from
+  the shared `JWT_EXPIRES=10m` setting used by every role.
 - `waterwise_refresh` contains the refresh JWT. Its meter-reader default is an
   absolute 7-day window (`REFRESH_EXPIRES_METER_READER=7d`) measured from the
   original login. Refresh-token rotation preserves the original expiry and does
@@ -19,7 +19,7 @@ Online authentication uses two HttpOnly cookies set by the backend:
 Both durations can be overridden by valid backend environment values. The
 frontend attempts a refresh when it starts, every 5 minutes while open, when the
 document becomes visible, and once after an authenticated request receives 401.
-Consequently, expiry of the 8-hour access cookie does not normally require a new
+Consequently, expiry of the 10-minute access cookie does not normally require a new
 login while the 7-day refresh cookie remains valid.
 
 Every access and refresh request must also provide a fingerprint that matches an
@@ -51,12 +51,12 @@ valid. `GET /api/auth/me` verifies and restores the current account details.
    minimal `user` (`id`, `role`) and timestamps. Confirm that neither Local
    Storage nor Session Storage contains a readable JWT or password.
 5. Confirm that the login response sets both HttpOnly cookies. With the defaults,
-   `waterwise_session` has approximately `Max-Age=28800` and
+   `waterwise_session` has approximately `Max-Age=600` and
    `waterwise_refresh` has approximately `Max-Age=604800`.
 6. Open a new tab, or swipe the Android PWA away and reopen it. While online,
    `/api/auth/me` should return 200 after any needed silent refresh and restore
    the workspace without another login.
-7. Repeat after the access cookie is more than 8 hours old but before the original
+7. Repeat after the access cookie is more than 10 minutes old but before the original
    7-day refresh expiry. A valid refresh cookie and matching fingerprint should
    issue a new access cookie without requiring login.
 8. Repeat after the original 7-day refresh expiry. An online protected request
