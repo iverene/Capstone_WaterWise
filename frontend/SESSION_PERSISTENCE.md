@@ -27,6 +27,11 @@ unexpired row in `user_device_sessions`. Password changes, account deactivation,
 device mismatch/revocation, explicit logout, or expiry of the absolute refresh
 window ends the online session.
 
+The Meter Reader device-session lifetime is derived from
+`REFRESH_EXPIRES_METER_READER`, so changing that refresh duration automatically
+changes the device enrollment window as well. There is no separate Meter Reader
+device-days setting.
+
 The local identity has a separate 7-day offline grace. It lets the installed PWA
 reopen the meter-reader workspace and scope its IndexedDB queue while offline.
 It does not authorize backend requests, extend either JWT, or allow queued

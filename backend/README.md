@@ -69,7 +69,6 @@ REFRESH_EXPIRES_METER_READER=7d
 REFRESH_EXPIRES_ADMIN=1h
 REFRESH_EXPIRES_SUPER_ADMIN=30m
 
-DEVICE_SESSION_DAYS_METER_READER=7
 DEVICE_SESSION_PRUNE_INTERVAL_MS=86400000
 INACTIVITY_TIMEOUT_MS=15m
 
@@ -83,7 +82,7 @@ TRUSTED_DEVICE_DAYS_ADMIN=15
 TRUSTED_DEVICE_DAYS_SUPER_ADMIN=7
 ```
 
-These are the documented defaults; omit an override to use the same value. `INACTIVITY_TIMEOUT_MS` accepts milliseconds or `s`, `m`, and `h` duration strings and currently applies to Admin and Super Admin sessions. Residents and Meter Readers are exempt from server idle logout.
+These are the documented defaults; omit an override to use the same value. Each role's `user_device_sessions` lifetime automatically follows its `REFRESH_EXPIRES_<ROLE>` value, including the Meter Reader. `INACTIVITY_TIMEOUT_MS` accepts milliseconds or `s`, `m`, and `h` duration strings and currently applies to Admin and Super Admin sessions. Residents and Meter Readers are exempt from server idle logout.
 
 ### Rate limits
 

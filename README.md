@@ -358,6 +358,8 @@ Default session lifetimes are:
 
 Refresh rotation retains the original absolute login expiry and cannot extend a session indefinitely. See [`frontend/SESSION_PERSISTENCE.md`](frontend/SESSION_PERSISTENCE.md) for the detailed Meter Reader PWA and offline-grace behavior.
 
+For every role, the corresponding `user_device_sessions` row follows the same absolute `REFRESH_EXPIRES_<ROLE>` duration. Changing `REFRESH_EXPIRES_METER_READER`, for example, automatically changes the Meter Reader device-session lifetime; no separate device-days environment variable is required.
+
 ### Administrator OTP and trusted-device login
 
 Administrators use two-step authentication:
