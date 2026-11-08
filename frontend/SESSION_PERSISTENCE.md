@@ -1,31 +1,65 @@
 # Meter-reader session persistence
 
-The meter-reader identity is stored in `localStorage.waterwiseMeterReaderSession`.
-It contains no token or password. The backend's HttpOnly `waterwise_session`
-cookie authenticates online requests. Missing identity can be recovered through
-`GET /api/auth/me` when the cookie is valid. Cached offline identity never extends
-the backend JWT expiry.
+## Current behavior
 
-The backend defaults to eight hours for meter readers. An explicit hosting
-environment value overrides this default; set `JWT_EXPIRES_METER_READER=8h` on
-the deployed backend. Local `.env` files are ignored by Git.
+The browser stores a minimal meter-reader identity in
+`localStorage.waterwiseMeterReaderSession`. The stored identity contains only
+`id` and `role`, plus local login and offline-grace timestamps. It never contains
+a password, access token, refresh token, username, or profile details.
+
+Online authentication uses two HttpOnly cookies set by the backend:
+
+- `waterwise_session` contains the access JWT. Its meter-reader default is 8
+  hours (`JWT_EXPIRES_METER_READER=8h`).
+- `waterwise_refresh` contains the refresh JWT. Its meter-reader default is an
+  absolute 7-day window (`REFRESH_EXPIRES_METER_READER=7d`) measured from the
+  original login. Refresh-token rotation preserves the original expiry and does
+  not extend this 7-day limit.
+
+Both durations can be overridden by valid backend environment values. The
+frontend attempts a refresh when it starts, every 5 minutes while open, when the
+document becomes visible, and once after an authenticated request receives 401.
+Consequently, expiry of the 8-hour access cookie does not normally require a new
+login while the 7-day refresh cookie remains valid.
+
+Every access and refresh request must also provide a fingerprint that matches an
+unexpired row in `user_device_sessions`. Password changes, account deactivation,
+device mismatch/revocation, explicit logout, or expiry of the absolute refresh
+window ends the online session.
+
+The local identity has a separate 7-day offline grace. It lets the installed PWA
+reopen the meter-reader workspace and scope its IndexedDB queue while offline.
+It does not authorize backend requests, extend either JWT, or allow queued
+readings to sync. Once online, the server cookies and device check must still be
+valid. `GET /api/auth/me` verifies and restores the current account details.
 
 ## Deployment and acceptance check
 
-1. Deploy both the frontend and backend from the commit containing these changes.
-   For the frontend, build from `frontend` with `npm run build` and publish `dist`.
-   A backend-only deployment cannot update the JavaScript loaded by the PWA.
-2. Confirm the deployed frontend build/commit, then reopen or reload the PWA
-   online so it receives the new bundle. Do not clear site data or IndexedDB;
-   that can erase unsynced meter readings.
-3. Fresh-login on one device without logging the same account into another device.
-   The existing account fingerprint binding allows the latest device to replace
-   the previous fingerprint.
-4. Check that Local Storage contains `waterwiseMeterReaderSession` and the login
-   response sets the session cookie with `Max-Age=28800`.
-5. Open a new tab, or swipe the Android PWA away in Recent Apps and reopen its icon.
-   With a valid cookie, `/api/auth/me` must return 200 and restore the workspace.
-6. Repeat after more than two hours but before eight hours from login. After eight
-   hours, an online protected request must require login again.
+1. Deploy the frontend and backend from the same completed change set. Build the
+   frontend from `frontend` with `npm run build` and publish `dist`.
+2. Reopen or reload the installed PWA while online so the service worker receives
+   the new frontend bundle. Do not clear site data or IndexedDB because this can
+   erase queued offline readings.
+3. Sign in to one meter-reader account on the test device. Avoid using the same
+   account on another device during this check because device binding can change.
+4. Confirm that Local Storage contains `waterwiseMeterReaderSession` with only a
+   minimal `user` (`id`, `role`) and timestamps. Confirm that neither Local
+   Storage nor Session Storage contains a readable JWT or password.
+5. Confirm that the login response sets both HttpOnly cookies. With the defaults,
+   `waterwise_session` has approximately `Max-Age=28800` and
+   `waterwise_refresh` has approximately `Max-Age=604800`.
+6. Open a new tab, or swipe the Android PWA away and reopen it. While online,
+   `/api/auth/me` should return 200 after any needed silent refresh and restore
+   the workspace without another login.
+7. Repeat after the access cookie is more than 8 hours old but before the original
+   7-day refresh expiry. A valid refresh cookie and matching fingerprint should
+   issue a new access cookie without requiring login.
+8. Repeat after the original 7-day refresh expiry. An online protected request
+   should return 401, clear the cached identity, and require a fresh login.
+9. For offline behavior, reopen the PWA without a connection during the 7-day
+   local grace. The workspace may open and queue readings, but synchronization
+   must wait for a valid online session.
 
-`npm run build` verifies the production app and service-worker build.
+`npm run build` verifies the production frontend and service-worker build. The
+deployed environment values and browser cookie attributes must still be checked
+in the target hosting environment.

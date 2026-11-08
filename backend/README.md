@@ -1,219 +1,256 @@
 # WaterWise Backend
 
-Node.js + Express 5 backend for the WaterWise water utility management system.
+The backend is an Express 5 API backed by Supabase Postgres. It owns authentication, authorization, financial transactions, notifications, reports, caching, scheduling, push delivery, and AI-assisted analytics. Browser clients do not connect directly to Supabase.
 
-## Setup
+## Requirements
 
-```bash
+- Node.js 20 or later
+- npm
+- Supabase Postgres project
+- Brevo API credentials for OTP email
+- Optional Upstash Redis, Gemini, and VAPID credentials
+
+## Install and run
+
+```powershell
+cd backend
 npm install
-```
-
-Create `.env` file (see `.env.example` or main README for required variables).
-
-## Development
-
-```bash
 npm run dev
 ```
 
-Server runs on `http://127.0.0.1:5000` by default.
+Production:
 
-## Production
-
-```bash
+```powershell
 npm start
 ```
 
-## Project Structure
+The default port is `5000`. Health endpoints are `GET /` and `GET /api/health`.
 
-```text
-backend/
-├── config/           # Environment and Supabase configuration
-├── controllers/      # Route handlers (auth, billing, consumption, etc.)
-├── db/               # SQL migrations
-├── middleware/        # Authentication and authorization middleware
-├── models/           # Database query functions
-├── routes/           # Express route definitions
-├── scripts/          # Utility scripts (VAPID key generation)
-├── services/         # Business logic (email, caching, AI)
-├── server.js         # Express app entry point
-└── package.json
+## Environment
+
+Create `backend/.env`.
+
+### Required
+
+```env
+SUPABASE_URL=https://your-project.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
+JWT_SECRET=use-a-random-secret-with-at-least-32-characters
+
+BREVO_API_KEY=your-brevo-api-key
+BREVO_FROM_EMAIL=notifications@example.com
+BREVO_FROM_NAME=WaterWise
 ```
 
-## Authentication
+`SUPABASE_KEY` is accepted as a fallback in the code, but the backend-only RLS design requires the service-role key in normal deployment.
 
-### JWT Access Tokens
+### Server and CORS
 
-- Issued on successful login
-- Contains `role` and `sub` (user ID) claims
-- Expires based on role (access token): Consumer (10m), Meter Reader (8h), Admin (10m), Super Admin (10m)
-- Verified on every protected request
+```env
+PORT=5000
+NODE_ENV=development
+FRONTEND_URL=http://localhost:5173
+ALLOWED_ORIGINS=http://localhost:5173,http://localhost:5174
+ALLOW_VERCEL_PREVIEWS=false
+```
 
-### Device Fingerprint Binding
+Local `localhost`, `127.0.0.1`, and private-LAN Vite origins on ports `5173` and `5174` are allowed in development. In production, configure exact origins. Vercel previews are disabled unless explicitly enabled.
 
-WaterWise binds JWT access tokens to the device that logged in. If a token is stolen, it cannot be used from a different device or browser.
+### Session and authentication
 
-**How it works:**
+```env
+JWT_EXPIRES_CONSUMER=10m
+JWT_EXPIRES_METER_READER=8h
+JWT_EXPIRES_ADMIN=10m
+JWT_EXPIRES_SUPER_ADMIN=10m
 
-1. Client generates a fingerprint from browser properties (userAgent, screen, timezone, etc.)
-2. Fingerprint is sent as `X-Device-Fingerprint` header on every request
-3. Server hashes the fingerprint (SHA-256) and stores it in the `user_device_sessions` junction table on login (one row per device, multiple devices allowed)
-4. On each request, server compares the incoming fingerprint hash with the stored device sessions (fail-closed on expiry via `expires_at`)
-5. Mismatch → 401 "Session device mismatch"
+REFRESH_EXPIRES_CONSUMER=90d
+REFRESH_EXPIRES_METER_READER=7d
+REFRESH_EXPIRES_ADMIN=1h
+REFRESH_EXPIRES_SUPER_ADMIN=30m
 
-**Files:**
+DEVICE_SESSION_DAYS_METER_READER=7
+DEVICE_SESSION_PRUNE_INTERVAL_MS=86400000
+INACTIVITY_TIMEOUT_MS=15m
 
-| File | Purpose |
-| --- | --- |
-| `models/deviceFingerprintModels.js` | `addDeviceFingerprint()`, `hasDeviceFingerprint()`, `touchDeviceFingerprint()`, `removeDeviceFingerprint()` |
-| `middleware/authMiddleware.js` | Verifies fingerprint hash against `user_device_sessions` on every request |
-| `routes/authRoutes.js` | `POST /api/auth/logout` clears device session from DB |
+DISABLE_ADMIN_LOGIN_OTP=false
+OTP_EXPIRY=5m
+OTP_MAX_ATTEMPTS=5
+OTP_RESEND_COOLDOWN_SECONDS=300
+LOGIN_MAX_ATTEMPTS=5
+LOGIN_LOCKOUT_MINUTES=3
+TRUSTED_DEVICE_DAYS_ADMIN=15
+TRUSTED_DEVICE_DAYS_SUPER_ADMIN=7
+```
 
-**Logout:**
+These are the documented defaults; omit an override to use the same value. `INACTIVITY_TIMEOUT_MS` accepts milliseconds or `s`, `m`, and `h` duration strings and currently applies to Admin and Super Admin sessions. Residents and Meter Readers are exempt from server idle logout.
 
-`POST /api/auth/logout` removes the device session row from `user_device_sessions`, revoking the fingerprint.
+### Rate limits
 
-### Admin OTP + Trusted Device
+```env
+RATE_LIMIT_ENABLED=true
+RATE_LIMIT_GLOBAL_MAX=3000
+RATE_LIMIT_AUTH_MAX=10
+RATE_LIMIT_AUTH_IP_MAX=150
+RATE_LIMIT_CONSUMER_MAX=300
+RATE_LIMIT_STAFF_MAX=1000
+RATE_LIMIT_WINDOW_MS=600000
+RATE_LIMIT_GLOBAL_WINDOW_MS=600000
+RATE_LIMIT_AUTH_WINDOW_MS=600000
+RATE_LIMIT_ALERT_BLOCKED_THRESHOLD=10
+RATE_LIMIT_MAX_KEYS=5000
+```
 
-1. Admin submits username/email + password
-2. Backend sends OTP to registered email
-3. Admin verifies OTP → JWT + trusted-device cookie issued
-4. Future logins skip OTP if trusted-device cookie is valid
+`RATE_LIMIT_WINDOW_MS` is the shared fallback. A limiter-specific window overrides it.
 
-### Password Security
+### Optional services
 
-- bcrypt hashing with salt
-- OTP-based password reset and change
-- Account lockout enforced in JS (`models/authModels.js`) using `LOGIN_MAX_ATTEMPTS` / `LOGIN_LOCKOUT_MINUTES` from `.env` (defaults: 5 attempts, 3 minute lockout)
+```env
+UPSTASH_REDIS_REST_URL=
+UPSTASH_REDIS_REST_TOKEN=
 
-### Staff Action OTP
+GEMINI_API_KEY=
+AI_ANALYSIS_SCHEDULER_ENABLED=true
 
-Super Admins can perform sensitive actions (manage staff accounts, manage system settings) through a shared OTP verification flow:
+VAPID_PUBLIC_KEY=
+VAPID_PRIVATE_KEY=
+VAPID_SUBJECT=mailto:notifications@example.com
 
-1. Frontend calls `POST /api/auth/admin/staff-action/otp` with the action name
-2. Backend sends a six-digit OTP to the Super Admin's registered email
-3. Frontend calls `POST /api/auth/admin/staff-action/verify` with the OTP
-4. Backend returns a short-lived authorization token bound to the action
-5. The token is used in the subsequent request's `X-Staff-Authorization` header
+NOTIFICATION_REMINDER_INTERVAL_MS=21600000
+```
 
-Supported actions: `manage-staff`, `create-admin`, `create-meter-reader`, `update-admin`, `update-meter-reader`, `manage-system-settings`.
-
-## API Endpoints
-
-### Authentication
-
-| Method | Endpoint | Auth | Purpose |
-| --- | --- | --- | --- |
-| `POST` | `/api/auth/login` | No | Login (starts admin OTP if needed) |
-| `POST` | `/api/auth/admin/verify-login-otp` | No | Verify admin OTP → JWT |
-| `POST` | `/api/auth/admin/resend-login-otp` | No | Resend admin OTP |
-| `POST` | `/api/auth/logout` | Yes | Clear fingerprint, end session |
-| `GET` | `/api/auth/me` | Yes | Get current user |
-| `POST` | `/api/auth/forgot-password` | No | Send password reset OTP |
-| `POST` | `/api/auth/verify-reset-otp` | No | Verify reset OTP |
-| `POST` | `/api/auth/reset-password` | No | Set new password |
-| `POST` | `/api/auth/change-password` | Yes | Change password (current password) |
-| `POST` | `/api/auth/change-password/email-otp` | Yes | Send OTP for password change |
-
-### Staff Action OTP
-
-| Method | Endpoint | Auth | Purpose |
-| --- | --- | --- | --- |
-| `POST` | `/api/auth/admin/staff-action/otp` | Super Admin | Send OTP for staff management or system settings |
-| `POST` | `/api/auth/admin/staff-action/verify` | Super Admin | Verify staff-action OTP and issue authorization token |
-
-### System Settings
-
-| Method | Endpoint | Auth | Purpose |
-| --- | --- | --- | --- |
-| `GET` | `/api/system-settings` | Super Admin | List all system settings |
-| `GET` | `/api/system-settings/:key` | Super Admin | Get a setting by key |
-| `PATCH` | `/api/system-settings/:key` | Super Admin + staff-action auth | Update a setting by key |
-
-### Admin Trusted Devices
-
-| Method | Endpoint | Purpose |
-| --- | --- | --- |
-| `GET` | `/api/auth/admin/trusted-devices` | List trusted devices |
-| `DELETE` | `/api/auth/admin/trusted-devices/:deviceId` | Revoke one device |
-| `DELETE` | `/api/auth/admin/trusted-devices/others` | Revoke all other devices |
-
-### Other Groups
-
-| Base Route | Purpose |
-| --- | --- |
-| `/api/admins` | Admin management (Super Admin only) |
-| `/api/consumers` | Consumer accounts and profiles |
-| `/api/meter-readers` | Meter reader accounts |
-| `/api/consumption` | Meter readings and usage |
-| `/api/billing` | Billing records |
-| `/api/payments` | Payment processing |
-| `/api/notifications` | Notifications |
-| `/api/events` | Community events |
-| `/api/consumption/prediction` | Latest stored AI predictions (read-only) |
-| `/api/recommendation` | Latest stored AI recommendations (read-only) |
-| `/api/reports` | Report generation |
-| `/api/system-settings` | System-wide settings (Super Admin only) |
+Generate VAPID keys with `npm run generate-vapid-keys`.
 
 ## Database
 
-Run migrations from `db/` folder in Supabase SQL Editor:
+Run `db/full_setup_migration.sql` in the Supabase SQL Editor for a new installation. It is the authoritative consolidated schema and includes the latest authentication hardening, payment waterfall, meter incidents, and RLS setup.
 
-- `full_setup_migration.sql` — consolidated one-shot setup (recommended for fresh installs). Schema only, in order:
-  1. Base schema (`migration.sql`)
-  2. `system_settings` table + default rate
-  3. Inactivity (`last_activity_at`)
-  4. Multi-device `user_device_sessions` junction table (fresh-create + conditional legacy migrate)
-  5. Device session expiry (`expires_at`)
-- Individual files (`migration.sql`, `system_settings_migration.sql`, `inactivity_migration.sql`, `multi_device_migration.sql`, `device_session_expiry_migration.sql`, etc.) — kept for reference / upgrading existing installs.
-- Seed files (`seed_*.sql`) — run separately after schema setup when test accounts are needed.
+The 21 main application tables all have RLS enabled. There are no browser-facing policies by design: only this backend uses the service-role key, while Express middleware enforces roles and resource ownership.
 
-## Recent Changes
+Operational SQL files:
 
-### Security Fixes
+- `db/audit_payment_status_consistency.sql` — read-only financial consistency report.
+- `db/remove_future_consumption_records.sql` — destructive cleanup with JSON backups; review before use.
+- `db/seed_admin_users_migration.sql` — initial staff seed; replace credentials and change seeded passwords immediately.
+- `db/staff_action_lockout_migration.sql` — compatibility patch for older databases.
 
-- **Removed plaintext password fallback** — `authModels.js` now rejects non-bcrypt passwords instead of silently accepting them.
-- **Fixed password hash leakage** — `resetAccountPassword` returns `boolean` instead of the full account object with `previousPassword` hash.
-- **Push subscription endpoint validation** — `pushSubscriptionModels.js` now validates that push subscription endpoints are from recognized push services (Google FCM, Apple, Mozilla, Amazon). Invalid endpoints are rejected before storing.
-- **Notification deletion guard** — `notificationModels.js` now joins with `notification_reads` and only deletes notifications that have `read_at` set. Unread notifications cannot be deleted.
+## Authentication model
 
-### Bug Fixes
+### Cookie-only sessions
 
-- **Hardcoded rate removed** — Removed unused `RATE_PER_CUBIC_METER = 15` constant from `billingModels.js`. The rate is already fetched via `getRatePerCubicMeter()`.
-- **Push subscription page reload** — `server.js` now ignores push subscription endpoints in `ignoredChangePaths`. Push subscription changes no longer trigger SSE `data-change` events that cause the frontend to remount.
+- Access token: `HttpOnly` `waterwise_session` cookie.
+- Refresh token: `HttpOnly` `waterwise_refresh` cookie.
+- Secure requests use `Secure`, `SameSite=None`, and partitioned-cookie attributes; local HTTP uses `SameSite=Lax`.
+- `Authorization: Bearer` is not used by `authenticate()` and cannot bypass device verification.
+- Refresh tokens rotate without extending the original absolute login window.
+- Password changes invalidate older tokens through the password-state claim.
 
-### Relevant Files
+### Device binding
 
-| File | Changes |
+Login enrolls a SHA-256 fingerprint hash in `user_device_sessions`. Every authenticated request must include the matching `X-Device-Fingerprint` header. Missing, expired, or mismatched device rows fail closed. Logging out removes that device session; account-wide security actions can revoke all enrolled sessions.
+
+### OTP and password-reset protection
+
+- OTP challenges are stored in `otp_challenges`.
+- Issuing a replacement challenge revokes the previous challenge for the same scope.
+- Verification, attempt counting, exhaustion, and consumption happen in one Postgres transaction.
+- Default maximum is five guesses per challenge.
+- Password-reset responses are deliberately uniform for existing and nonexistent emails.
+- Reset tokens are sealed; public responses do not reveal an account identity.
+- OTP request cooldown is backed by `password_reset_request_limits`.
+
+### Login protection
+
+- Per-account password checks acquire a database lease before bcrypt comparison.
+- Failed-attempt and lockout updates complete atomically through Postgres functions.
+- Default lockout is after five incorrect attempts for three minutes.
+- `auth_request_limits` reserves authentication-request capacity atomically before controller execution, so concurrent requests and multiple backend instances share the same limit.
+- Database failure causes security checks to fail closed with `503`; there is no weaker in-memory fallback.
+
+### Admin step-up security
+
+Admin and Super Admin login normally requires email OTP. A hashed, expiring record in `admin_trusted_devices` can skip only the login OTP on a later sign-in; it never skips password validation. Sensitive Super Admin actions require separate password or OTP authorization.
+
+## Default session lifetimes
+
+| Role | Access | Refresh/device window | Idle timeout |
+| --- | ---: | ---: | --- |
+| `consumer` | 10 minutes | 90 days | Exempt |
+| `meter-reader` | 8 hours | 7 days | Exempt |
+| `admin` | 10 minutes | 1 hour | 15 minutes |
+| `super-admin` | 10 minutes | 30 minutes | 15 minutes |
+
+The device row includes a short grace period so an already-issued access token is not rejected only because the device expiration boundary was reached.
+
+## Authorization
+
+`authenticate` verifies the cookie token, live account state, password state, device binding, and applicable inactivity rule. Route middleware then applies:
+
+- `authorizeRoles(...)` for role restrictions.
+- `authorizeOwnerOrRoles(...)` for path resources owned by a resident.
+- `authorizeConsumerQueryOrRoles(...)` for resident-scoped notification queries.
+- Super Admin staff-action authorization for staff and settings operations.
+
+Resident single-record access is intentionally routed through owner-checked list/query endpoints where required. Admin-only single-record endpoints must not be opened to residents without adding an owner check.
+
+## API groups
+
+| Prefix | Responsibility |
 | --- | --- |
-| `models/authModels.js` | Removed plaintext fallback, fixed hash leakage |
-| `models/billingModels.js` | Removed hardcoded `RATE_PER_CUBIC_METER` constant |
-| `models/pushSubscriptionModels.js` | Added push service endpoint URL validation |
-| `models/notificationModels.js` | Added read-status check before deleting notifications |
-| `server.js` | Added push endpoints to `ignoredChangePaths` |
+| `/api/auth` | Login, refresh, logout, OTP, password/email changes, trusted devices, current session |
+| `/api/admins` | Admin staff management |
+| `/api/admin/dashboard` | Administrative dashboard metrics |
+| `/api/admin/rate-limits` | Super Admin-only limiter monitor |
+| `/api/consumers` | Resident records and own-profile operations |
+| `/api/meter-readers` | Meter Reader staff management |
+| `/api/consumption` | Readings, histories, rankings, predictions |
+| `/api/billing` | Billing lists and monthly generation |
+| `/api/payments` | Payment records and waterfall allocation |
+| `/api/notifications` | Notices, read/delete state, push subscriptions |
+| `/api/events` | Events and announcement synchronization |
+| `/api/meter-incidents` | Meter incident submission and resolution |
+| `/api/reports` | Report preview, generation, retrieval, and PDF download |
+| `/api/system-settings` | Water rates and protected settings |
+| `/api/recommendation` | AI-supported recommendations |
+| `/api/changes` | Authenticated server-sent data-change stream |
 
-## Environment Variables
+## Billing and payment safety
 
-| Variable | Required | Purpose |
-| --- | --- | --- |
-| `PORT` | No | Server port (default: 5000) |
-| `SUPABASE_URL` | Yes | Supabase project URL |
-| `SUPABASE_KEY` | Yes | Supabase anon key |
-| `SUPABASE_SERVICE_ROLE_KEY` | Yes | Supabase service role key |
-| `JWT_SECRET` | Yes | JWT signing secret (min 32 chars) |
-| `DISABLE_ADMIN_LOGIN_OTP` | No | Set to `true` to bypass the Admin and Super Admin login OTP only (default: `false`) |
-| `GEMINI_API_KEY` | Yes | Google Gemini API key |
-| `BREVO_API_KEY` | Yes | Brevo email API key |
-| `BREVO_FROM_EMAIL` | Yes | Verified sender email |
-| `BREVO_FROM_NAME` | No | Sender name |
-| `BREVO_TEMPLATE_PASSWORD_RESET` | No | Brevo hosted template ID for password reset OTP (falls back to local `templates/passwordResetOtp.html` when unset) |
-| `BREVO_TEMPLATE_ADMIN_LOGIN` | No | Brevo hosted template ID for admin sign-in OTP (falls back to inline HTML when unset) |
-| `BREVO_TEMPLATE_STAFF_ACTION` | No | Brevo hosted template ID for staff action OTP (falls back to inline HTML when unset) |
-| `BREVO_TEMPLATE_CONSUMER_PASSWORD` | No | Brevo hosted template ID for resident password-change OTP (falls back to inline HTML when unset) |
-| `BREVO_TEMPLATE_EMAIL_CHANGE` | No | Brevo hosted template ID for email-change OTP (falls back to inline HTML when unset) |
-| `UPSTASH_REDIS_REST_URL` | No | Redis cache URL |
-| `UPSTASH_REDIS_REST_TOKEN` | No | Redis cache token |
-| `AI_ANALYSIS_SCHEDULER_ENABLED` | No | Set to `false` to disable scheduled Gemini analysis; enabled by default at 12 AM, 12 PM, and 4 PM Asia/Manila daily |
-| `VAPID_PUBLIC_KEY` | No | Web push public key |
-| `VAPID_PRIVATE_KEY` | No | Web push private key |
-| `VAPID_SUBJECT` | No | Web push contact email |
+- `record_consumption_and_billing` writes the reading and bill in one transaction.
+- `record_payment_transaction` and `record_payment_waterfall` perform payment updates inside Postgres.
+- The waterfall function uses locks and applies money to the oldest eligible balances.
+- `payment_waterfall_requests` stores an idempotency key so retries cannot create duplicate payments.
+- Paid consumption is protected against mutation.
+- SQL is the final authority for tier calculation and due-date rules.
+
+## Schedulers and workers
+
+Starting `server.js` launches:
+
+- Notification reminder/disconnection scheduler. Unpaid bills are fetched with pagination so datasets larger than 1,000 rows are not silently truncated.
+- Expired device-session pruning scheduler.
+- Push-notification job worker.
+- AI analysis scheduler, unless `AI_ANALYSIS_SCHEDULER_ENABLED=false`.
+
+## Cache behavior
+
+Upstash Redis is optional. It supports shared consumption caches, session-activity caching, and distributed locks. If Redis is missing or unreachable, operations log one warning and continue with Supabase. Redis failure must affect performance, not database correctness.
+
+## Scripts
+
+| Command | Purpose |
+| --- | --- |
+| `npm run dev` | Start with nodemon |
+| `npm start` | Start with Node |
+| `npm test` | Run Node's test runner |
+| `npm run generate-vapid-keys` | Create a VAPID key pair |
+
+No permanent test files are currently committed. Add focused tests when changing security, financial transactions, owner checks, or schedulers.
+
+## Maintenance rules
+
+- Keep every production schema change in `db/full_setup_migration.sql`.
+- Never send the service-role key, JWT secret, VAPID private key, Brevo key, or Redis token to a frontend.
+- Do not replace database-backed OTP/login protection with process-local counters.
+- Preserve payment idempotency and transaction boundaries when changing billing code.
+- Preserve owner checks when adding resident-accessible endpoints.

@@ -1,6 +1,6 @@
 import bcrypt from "bcryptjs";
+import { checkAccountPassword } from "./loginProtectionModels.js";
 import validator from "validator";
-import { getLoginLockoutMinutes, getLoginMaxAttempts } from "../config/auth.js";
 import { supabase } from "../config/supabase.js";
 
 const ACCOUNT_SOURCES = [
@@ -12,19 +12,6 @@ const ACCOUNT_SOURCES = [
 const getAccountSource = (role) => ACCOUNT_SOURCES.find((item) =>
   item.role === role || (role === "super-admin" && item.role === "admin")
 );
-
-const createLockoutError = (lockedUntil) => {
-  const retryAfterSeconds = Math.max(
-    1,
-    Math.ceil((new Date(lockedUntil).getTime() - Date.now()) / 1000),
-  );
-  const error = new Error(
-    `Too many incorrect attempts. Try again in ${Math.ceil(retryAfterSeconds / 60)} minute(s).`,
-  );
-  error.statusCode = 429;
-  error.retryAfterSeconds = retryAfterSeconds;
-  return error;
-};
 
 const findAccount = async (table, identifier) => {
   const fields = table === "admins"
@@ -53,60 +40,6 @@ const findAccount = async (table, identifier) => {
     throw new Error(`Failed to check account: ${usernameResult.error.message}`);
   }
   return usernameResult.data;
-};
-
-const recordFailedLogin = async (source, account) => {
-  // Login lockout is enforced here in JS (not in the record_failed_login DB
-  // function) so LOGIN_MAX_ATTEMPTS / LOGIN_LOCKOUT_MINUTES from backend/.env
-  // take effect without any new SQL migration. It reuses the existing
-  // failed_login_attempts / locked_until columns from the base migration.
-  const maxAttempts = getLoginMaxAttempts();
-  const lockoutMinutes = getLoginLockoutMinutes();
-  const now = Date.now();
-  const previousLockExpired =
-    account.locked_until && new Date(account.locked_until).getTime() <= now;
-  const attempts = previousLockExpired ? 1 : Number(account.failed_login_attempts ?? 0) + 1;
-  const lockedUntil =
-    attempts >= maxAttempts
-      ? new Date(now + lockoutMinutes * 60 * 1000).toISOString()
-      : null;
-
-  const { error } = await supabase
-    .from(source.table)
-    .update({
-      failed_login_attempts: attempts,
-      locked_until: lockedUntil,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", account.id);
-
-  if (error) {
-    throw new Error(`Failed to record login attempt: ${error.message}`);
-  }
-
-  if (lockedUntil) {
-    throw createLockoutError(lockedUntil);
-  }
-
-  return {
-    failedAttempts: attempts,
-    remainingAttempts: Math.max(0, maxAttempts - attempts),
-  };
-};
-
-const resetLoginFailures = async (table, accountId) => {
-  const { error } = await supabase
-    .from(table)
-    .update({
-      failed_login_attempts: 0,
-      locked_until: null,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", accountId);
-
-  if (error) {
-    throw new Error(`Failed to reset login attempts: ${error.message}`);
-  }
 };
 
 const verifyAndUpgradePassword = async (_table, account, password) => {
@@ -139,33 +72,20 @@ export async function authenticateAccount(identifier, password) {
   let loginAttemptStatus = null;
 
   for (const source of ACCOUNT_SOURCES) {
-    const account = await findAccount(source.table, normalizedIdentifier);
+    let account = await findAccount(source.table, normalizedIdentifier);
     if (!account) {
       continue;
     }
 
     identifierMatched = true;
 
-    if (account.locked_until && new Date(account.locked_until).getTime() > Date.now()) {
-      throw createLockoutError(account.locked_until);
-    }
-
-    if (!(await verifyAndUpgradePassword(source.table, account, password))) {
-      loginAttemptStatus = await recordFailedLogin(source, account);
+    const role = source.role === "admin" && account.role === "super-admin" ? "super-admin" : source.role;
+    const checked = await checkAccountPassword(account.id, role, password);
+    if (!checked.matched) {
+      loginAttemptStatus = checked;
       continue;
     }
-
-    const canAccessDisconnectedConsumer =
-      source.role === "consumer" && ["inactive", "disconnected"].includes(account.status);
-    if (account.status && account.status !== "active" && !canAccessDisconnectedConsumer) {
-      const error = new Error("This account is inactive.");
-      error.statusCode = 403;
-      throw error;
-    }
-
-    if (account.failed_login_attempts || account.locked_until) {
-      await resetLoginFailures(source.table, account.id);
-    }
+    account = checked.account;
 
     return {
       id: account.id,
@@ -196,7 +116,7 @@ export async function authenticateAccount(identifier, password) {
   throw error;
 }
 
-export async function findPasswordResetAccount(email) {
+export function normalizePasswordResetEmail(email) {
   const normalizedEmail = String(email ?? "").trim().toLowerCase();
   if (!validator.isEmail(normalizedEmail)) {
     const error = new Error("Enter a valid email address.");
@@ -204,11 +124,24 @@ export async function findPasswordResetAccount(email) {
     error.field = "email";
     throw error;
   }
+  return normalizedEmail;
+}
 
-  for (const source of ACCOUNT_SOURCES) {
-    const account = await findAccount(source.table, normalizedEmail);
-    if (account && account.email?.toLowerCase() === normalizedEmail) {
-      return { ...account, role: source.role, table: source.table };
+export async function findPasswordResetAccount(email) {
+  const normalizedEmail = normalizePasswordResetEmail(email);
+  // Query every account source once, without early exits or username fallback.
+  // Escape LIKE metacharacters so email underscores remain literal.
+  const pattern = normalizedEmail.replace(/[\\%_]/g, "\\$&");
+  const results = await Promise.all(ACCOUNT_SOURCES.map(async source => {
+    const { data, error } = await supabase.from(source.table)
+      .select(source.table === "admins" ? "id, username, email, password, status, role" : "id, username, email, password, status")
+      .ilike("email", pattern).maybeSingle();
+    return { source, data, error };
+  }));
+  if (results.some(result => result.error)) throw new Error("Password reset account lookup is unavailable.");
+  for (const { source, data } of results) {
+    if (data && data.email?.toLowerCase() === normalizedEmail) {
+      return { ...data, role: source.role === "admin" && data.role === "super-admin" ? "super-admin" : source.role, table: source.table };
     }
   }
   return null;

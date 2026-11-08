@@ -1,8 +1,6 @@
-// Memory-only rate limiter (no Redis / zero Upstash commands).
-// Redis stays in use for consumption + session-activity caching; only the
-// limiter runs here so quota is spent on speed, not counting.
-// Single-instance safe (free Render + uptime pinger). Counters reset on
-// backend restart/redeploy by design; each window also auto-expires.
+import { reserveAuthRequest } from "../models/loginProtectionModels.js";
+
+// General traffic counters remain local; auth limits are persisted in Postgres.
 const enabled = process.env.RATE_LIMIT_ENABLED !== "false";
 
 const positiveNumber = (value, fallback) => {
@@ -116,6 +114,9 @@ export function getRateLimitStats() {
       ...collect("rl:global"),
     },
     auth: {
+      enforcementStorage: "postgres",
+      observationsSinceRestart: true,
+      countsSuccessfulRequests: true,
       max: AUTH_MAX,
       windowSeconds: Math.max(1, Math.ceil(AUTH_WINDOW_MS / 1000)),
       ...totals.auth,
@@ -171,21 +172,6 @@ function hitMemory(key, windowMs) {
   };
 }
 
-function readMemory(key, windowMs) {
-  const now = Date.now();
-  const entry = memoryStore.get(key);
-  if (!entry || now >= entry.resetAt) {
-    return {
-      count: 0,
-      retryAfterSeconds: Math.ceil(windowMs / 1000),
-    };
-  }
-  return {
-    count: entry.count,
-    retryAfterSeconds: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)),
-  };
-}
-
 function clientIp(req) {
   // Express derives req.ip using the app's configured trust-proxy policy.
   // Do not trust a client-supplied X-Forwarded-For value directly.
@@ -208,17 +194,14 @@ function createLimiter({
   keyGenerator,
   skip,
   message,
-  countFailures = false,
 }) {
   return async (req, res, next) => {
     if (!enabled) return next();
     if (skip?.(req)) return next();
 
     const key = `${prefix}:${keyGenerator(req)}`;
-    const result = countFailures
-      ? readMemory(key, windowMs)
-      : hitMemory(key, windowMs);
-    const blocked = countFailures ? result.count >= max : result.count > max;
+    const result = hitMemory(key, windowMs);
+    const blocked = result.count > max;
 
     const remaining = Math.max(0, max - result.count);
     res.setHeader("RateLimit-Limit", String(max));
@@ -235,18 +218,7 @@ function createLimiter({
       });
     }
 
-    if (countFailures) {
-      res.once("finish", () => {
-        // Only client-side auth failures consume the auth quota. Successful
-        // login/OTP requests and server errors do not reduce the allowance.
-        if (res.statusCode >= 400 && res.statusCode < 500 && res.statusCode !== 429) {
-          hitMemory(key, windowMs);
-          if (totals[name]) totals[name].hits += 1;
-        }
-      });
-    } else if (totals[name]) {
-      totals[name].hits += 1;
-    }
+    if (totals[name]) totals[name].hits += 1;
 
     return next();
   };
@@ -299,23 +271,39 @@ export const globalLimiter = createLimiter({
   message: "Too many requests. Please slow down and try again shortly.",
 });
 
-// Strict guard for brute-forceable auth endpoints. Keyed by IP + identifier so
-// one shared-IP network (e.g. barangay hall WiFi) does not lock everyone out.
-export const authStrictLimiter = createLimiter({
-  name: "auth",
-  prefix: "rl:auth",
-  windowMs: AUTH_WINDOW_MS,
-  max: AUTH_MAX,
-  keyGenerator: (req) => {
-    const body = req.body ?? {};
-    const identifier =
-      body.email ?? body.username ?? body.identifier ?? "anonymous";
-    return `${sanitizeIdentifier(clientIp(req))}:${sanitizeIdentifier(identifier)}`;
-  },
-  skip: (req) => req.method === "OPTIONS",
-  countFailures: true,
-  message: "Too many login attempts. Try again shortly.",
-});
+// Count every auth request before dispatch, not only failures after responses.
+// IP+identity protects shared networks; a larger IP-wide bucket prevents rotating
+// arbitrary identifiers from obtaining an unlimited allowance from one address.
+export async function authStrictLimiter(req, res, next) {
+  if (!enabled || req.method === "OPTIONS") return next();
+  const body = req.body ?? {};
+  const identity = req.user ? req.user.role + ":" + req.user.id
+    : String(body.identifier ?? body.email ?? "anonymous").trim().toLowerCase().slice(0, 320);
+  const ip = clientIp(req);
+  const ipMax = Math.floor(positiveNumber(process.env.RATE_LIMIT_AUTH_IP_MAX, Math.max(AUTH_MAX * 10, 150)));
+  try {
+    const ipResult = await reserveAuthRequest(JSON.stringify(["auth-ip", ip]), ipMax, AUTH_WINDOW_MS);
+    const result = ipResult.allowed
+      ? await reserveAuthRequest(JSON.stringify(["auth-identity", ip, identity]), Math.floor(AUTH_MAX), AUTH_WINDOW_MS)
+      : ipResult;
+    const max = ipResult.allowed ? AUTH_MAX : ipMax;
+    res.setHeader("RateLimit-Limit", String(max));
+    res.setHeader("RateLimit-Remaining", String(Math.max(0, max - result.count)));
+    res.setHeader("RateLimit-Reset", String(result.retry_after_seconds));
+    // Local dashboard observations are not the shared enforcement source.
+    memoryStore.set("rl:auth:" + sanitizeIdentifier(ip) + ":" + sanitizeIdentifier(identity),
+      { count: result.count, resetAt: Date.now() + result.retry_after_seconds * 1000 });
+    if (!result.allowed) {
+      totals.auth.blocked += 1;
+      res.setHeader("Retry-After", String(result.retry_after_seconds));
+      return res.status(429).json({ success: false, message: "Too many authentication requests. Try again shortly.", retryAfterSeconds: result.retry_after_seconds });
+    }
+    totals.auth.hits += 1;
+    return next();
+  } catch (error) {
+    return res.status(503).json({ success: false, message: "Login protection is temporarily unavailable. Please try again." });
+  }
+}
 
 export function _resetRateLimitMemory() {
   memoryStore.clear();

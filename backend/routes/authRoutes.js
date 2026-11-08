@@ -14,10 +14,10 @@ router.delete("/admin/trusted-devices/others", authenticate, removeOtherAdminTru
 router.delete("/admin/trusted-devices/:deviceId", authenticate, removeAdminTrustedDevice);
 router.post("/admin/consumer-password/otp", authenticate, requestConsumerPasswordChangeOtp);
 router.post("/admin/consumer-password/verify", authenticate, verifyConsumerPasswordChangeOtp);
-router.post("/admin/consumer-password/verify-password", authStrictLimiter, authenticate, verifyConsumerPasswordChangePassword);
+router.post("/admin/consumer-password/verify-password", authenticate, authStrictLimiter, verifyConsumerPasswordChangePassword);
 router.post("/admin/staff-action/otp", authenticate, requestStaffActionOtp);
 router.post("/admin/staff-action/verify", authenticate, verifyStaffActionOtp);
-router.post("/admin/staff-action/verify-password", authenticate, verifyStaffActionPassword);
+router.post("/admin/staff-action/verify-password", authenticate, authStrictLimiter, verifyStaffActionPassword);
 router.post("/forgot-password", authStrictLimiter, forgotPassword);
 router.post("/verify-reset-otp", authStrictLimiter, verifyPasswordResetOtp);
 router.post("/reset-password", authStrictLimiter, resetPassword);

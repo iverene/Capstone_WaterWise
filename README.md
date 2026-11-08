@@ -20,7 +20,7 @@ WaterWise is a full-stack water consumption, billing, payment, and account-manag
 - View consumption predictions, recommendations, analytics, and reports.
 - Use email OTP two-factor authentication before entering the admin portal.
 - Review the administrator username and manage email and security options from Admin Profile Management.
-- Change the administrator password using registered-email OTP only.
+- Change the administrator password using the current password or registered-email recovery flow.
 - Change the administrator email after verifying the current email.
 - Trust a verified administrator browser so later logins can skip OTP after the password is validated. Trust lasts 7 days for Super Admins and 15 days for regular Admins.
 - Review and revoke individual trusted devices, or revoke all other trusted devices, from Profile Security.
@@ -35,6 +35,9 @@ WaterWise is a full-stack water consumption, billing, payment, and account-manag
 - Record one consumption reading per consumer per month.
 - Calculate consumption from previous and present meter values.
 - Trigger billing and consumer notifications after a successful reading.
+- Queue readings while offline and synchronize them when connectivity returns.
+- View, download, and print the consumption receipt for a recorded reading.
+- Submit meter incidents for administrator review.
 - Change the signed-in password using the current password or email OTP.
 - Change the registered email after verifying an OTP sent to the current email.
 
@@ -44,8 +47,10 @@ WaterWise is a full-stack water consumption, billing, payment, and account-manag
 - View profile information and announcements.
 - Receive targeted and system-wide notifications.
 - Receive new, updated, and cancelled community-event notices through the notification feed.
-- Mark notifications as read.
+- View, mark as read, mark all as read, and delete eligible notifications.
+- Enable browser push notifications from Home or Account settings.
 - Review payment and billing information.
+- Install WaterWise as a browser-managed Progressive Web App.
 - Change the signed-in password using the current password or email OTP.
 
 ## Technology Stack
@@ -55,7 +60,7 @@ WaterWise is a full-stack water consumption, billing, payment, and account-manag
 | Frontend | React 19, Vite, Axios, Tailwind CSS, Recharts |
 | Backend | Node.js, Express 5 |
 | Database | PostgreSQL through Supabase |
-| Authentication | bcrypt password hashing, backend-issued JWTs, email OTP, hashed trusted-device tokens |
+| Authentication | bcrypt, cookie-only JWT sessions, atomic email OTP challenges, database-backed login protection, hashed device records |
 | Email | Brevo Transactional Email API |
 | Shared server cache | Upstash Redis |
 | AI | Google Gemini |
@@ -71,6 +76,8 @@ The frontend is designed mobile-first with responsive breakpoints:
 - **Search + filter animation:** On RecordConsumptionPage, mobile search expands on focus and hides the filter button (300ms transition). Collapses on blur, click-outside, or Escape.
 - **Notifications:** Infinite scroll with IntersectionObserver on NotificationPage; paginated announcements on AnnouncementPage.
 - **Sticky header:** `bg-white/90 backdrop-blur-md` on mobile for readability while scrolling.
+- **PWA installation:** The in-app **Install app** action opens the browser's native install prompt when available; installation can never be forced by the website.
+- **Offline shell and push:** `frontend/src/sw.js` caches the application shell, leaves `/api` requests network-only, displays resident push notifications, and routes notification clicks back into the portal.
 
 ## Portal Data Caching and Realtime Refresh
 
@@ -148,8 +155,8 @@ Capstone_WaterWise/
 │   ├── config/
 │   ├── controllers/
 │   ├── db/
-│   │   ├── migration.sql
-│   │   └── system_settings_migration.sql
+│   │   ├── full_setup_migration.sql
+│   │   └── operational audit, cleanup, seed, and compatibility SQL
 │   ├── middleware/
 │   ├── models/
 │   ├── routes/
@@ -161,9 +168,15 @@ Capstone_WaterWise/
 │   ├── src/
 │   │   ├── components/
 │   │   ├── pages/
-│   │   └── services/
+│   │   ├── services/
+│   │   └── sw.js
+│   ├── SESSION_PERSISTENCE.md
+│   ├── vercel.json
 │   ├── vite.config.js
 │   └── package.json
+├── frontend2/
+│   └── optional Super Admin rate-limit monitor
+├── docs/
 └── README.md
 ```
 
@@ -173,13 +186,14 @@ Capstone_WaterWise/
 - npm
 - A Supabase project
 - A Brevo account, API key, and verified transactional sender
-- An Upstash Redis database with REST credentials
-- A Google Gemini API key for AI features
+- An Upstash Redis database with REST credentials for optional shared caching and locks
+- A Google Gemini API key for optional AI features
+- VAPID keys when Web Push is enabled
 
 ## Database Setup
 
 1. Open the Supabase SQL Editor.
-2. Open [`backend/db/migration.sql`](backend/db/migration.sql).
+2. Open [`backend/db/full_setup_migration.sql`](backend/db/full_setup_migration.sql).
 3. Run the SQL against the intended Supabase project.
 4. Confirm that the tables, indexes, triggers, and database functions were created.
 
@@ -201,12 +215,21 @@ Core tables include:
 - `notification_push_jobs`
 - `password_reset_request_limits`
 - `system_settings`
+- `payment_waterfall_requests`
+- `user_device_sessions`
+- `meter_incidents`
+- `otp_challenges`
+- `auth_request_limits`
 
-The migration adds `admins.role` with `admin` and `super-admin` values. When upgrading an existing database with no Super Admin, the oldest existing administrator is promoted automatically. That account must sign out and sign in again after the migration so its new role is included in the JWT.
+The consolidated migration is the authoritative schema for a new installation. It includes the current billing/payment functions, device sessions, meter incidents, atomic OTP challenges, persistent authentication rate limits, and login lockout support. It also adds `admins.role` with `admin` and `super-admin` values. When upgrading an older database with no Super Admin, the oldest existing administrator is promoted automatically and must sign in again so the new role is included in the session.
 
 The `admin_trusted_devices` table stores only SHA-256 hashes of random browser tokens. It records the owning administrator, role, user agent, creation time, last use, expiration, and revocation time. Run the latest migration before enabling trusted-device login; the backend does not create this table automatically.
 
-The `system_settings` table stores configurable system-wide settings such as the water rate per cubic meter. It is seeded with a default rate of ₱15.00/m³. Only the Super Admin can read or modify settings through the API, and all write operations require OTP verification. Run `backend/db/system_settings_migration.sql` to add this table.
+The `system_settings` table stores configurable system-wide settings such as the water rate per cubic meter. It is seeded with the default rates used by the billing function. Only authorized staff can retrieve the rate values needed for their workflow, while Super Admin staff-action authorization protects settings management.
+
+All 21 main application tables have Row Level Security enabled. They intentionally have no public client policies because the browser never connects directly to Supabase. The Express backend uses the service-role key and performs role and ownership checks before database access.
+
+The other files in `backend/db/` are operational utilities: a read-only payment audit, a destructive future-reading cleanup with backups, an initial staff seed, and an older-installation compatibility patch. Review each file before running it; only `full_setup_migration.sql` is the one-shot schema for a fresh database.
 
 Web Push uses `consumer_push_subscriptions` for browser delivery endpoints and `notification_push_jobs` as a queue populated by a database trigger whenever a notification is inserted or materially updated. Generate a VAPID key pair once with `npm run generate-vapid-keys` inside `backend`, then set `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and a `VAPID_SUBJECT` such as `mailto:admin@example.com` in the backend environment. Never expose the private key to the frontend.
 
@@ -223,17 +246,51 @@ Create `backend/.env`:
 ```env
 PORT=5000
 SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_KEY=your-supabase-key
 SUPABASE_SERVICE_ROLE_KEY=your-supabase-service-role-key
 JWT_SECRET=use-a-long-random-secret-with-at-least-32-characters
-GEMINI_API_KEY=your-gemini-api-key
 BREVO_API_KEY=xkeysib-your-brevo-api-key
 BREVO_FROM_EMAIL=your-verified-sender@example.com
 BREVO_FROM_NAME=Sucol Water System
+
+# Optional shared cache and distributed locks
 UPSTASH_REDIS_REST_URL=https://your-database.upstash.io
 UPSTASH_REDIS_REST_TOKEN=your-upstash-rest-token
+
+# Optional AI features
+GEMINI_API_KEY=your-gemini-api-key
 # Optional; set to false to disable the daily 12 AM/12 PM/4 PM Manila AI schedule.
 AI_ANALYSIS_SCHEDULER_ENABLED=true
+
+# Optional Web Push
+VAPID_PUBLIC_KEY=your-vapid-public-key
+VAPID_PRIVATE_KEY=your-vapid-private-key
+VAPID_SUBJECT=mailto:admin@example.com
+
+# Authentication hardening defaults
+OTP_EXPIRY=5m
+OTP_MAX_ATTEMPTS=5
+OTP_RESEND_COOLDOWN_SECONDS=300
+LOGIN_MAX_ATTEMPTS=5
+LOGIN_LOCKOUT_MINUTES=3
+RATE_LIMIT_ENABLED=true
+RATE_LIMIT_GLOBAL_MAX=3000
+RATE_LIMIT_AUTH_MAX=10
+RATE_LIMIT_AUTH_IP_MAX=150
+RATE_LIMIT_CONSUMER_MAX=300
+RATE_LIMIT_STAFF_MAX=1000
+RATE_LIMIT_WINDOW_MS=600000
+
+# Role session defaults
+JWT_EXPIRES_CONSUMER=10m
+JWT_EXPIRES_METER_READER=8h
+JWT_EXPIRES_ADMIN=10m
+JWT_EXPIRES_SUPER_ADMIN=10m
+REFRESH_EXPIRES_CONSUMER=90d
+REFRESH_EXPIRES_METER_READER=7d
+REFRESH_EXPIRES_ADMIN=1h
+REFRESH_EXPIRES_SUPER_ADMIN=30m
+INACTIVITY_TIMEOUT_MS=15m
+
 # Optional; minimum 60000 ms. Defaults to six hours.
 NOTIFICATION_REMINDER_INTERVAL_MS=21600000
 ```
@@ -242,18 +299,14 @@ NOTIFICATION_REMINDER_INTERVAL_MS=21600000
 
 Upstash credentials are server-only. When they are absent or Redis is temporarily unavailable, WaterWise bypasses the shared cache and queries Supabase directly.
 
-The frontend uses `/api` by default. An optional `frontend/.env` can override its API address:
-
-```env
-VITE_API_URL=/api
-```
-
-During local development, Vite proxies `/api` to the backend. `WATERWISE_API_TARGET` can override the proxy target when starting Vite:
+The frontend always calls the same-origin `/api` path. During local development, Vite proxies that path to `WATERWISE_BACKEND_ORIGIN`; when omitted, the local default is `http://127.0.0.1:5000`:
 
 ```powershell
-$env:WATERWISE_API_TARGET="http://127.0.0.1:5000"
+$env:WATERWISE_BACKEND_ORIGIN="http://127.0.0.1:5000"
 npm run dev
 ```
+
+For Vercel, set `WATERWISE_BACKEND_ORIGIN` to the deployed backend origin. `frontend/vercel.json` rewrites `/api/*` to that server while keeping browser requests on the WaterWise origin. `VITE_API_URL` is used only by the optional `frontend2` rate-limit monitor, not by the main frontend.
 
 Never expose the Supabase service-role key, JWT secret, Brevo API key, Upstash REST token, or Gemini API key through frontend environment variables.
 
@@ -272,6 +325,7 @@ In another terminal, install and start the frontend:
 ```powershell
 cd frontend
 npm install
+$env:WATERWISE_BACKEND_ORIGIN="http://127.0.0.1:5000"
 npm run dev
 ```
 
@@ -283,14 +337,26 @@ For testing from another device on the same network, start Vite with host access
 
 ### Standard login
 
-Consumers and meter readers submit their username/email and password to `POST /api/auth/login`. After successful authentication, the frontend stores the JWT and account data in tab-scoped `sessionStorage`. Access tokens expire by role: four hours for Consumers, two hours for Meter Readers, one hour for Admins, and 30 minutes for Super Admins.
+Users submit their username/email and password to `POST /api/auth/login`. After successful authentication, the backend sets `HttpOnly` `waterwise_session` and `waterwise_refresh` cookies. The frontend stores only minimal account identity needed to restore the interface; it never stores a readable JWT or password in `localStorage` or `sessionStorage`.
 
-Protected requests include:
+Protected requests rely on the cookies sent automatically by the browser and include:
 
 ```http
-Authorization: Bearer <token>
-X-Device-Fingerprint: <browser-fingerprint-hash>
+X-Device-Fingerprint: <browser-fingerprint>
 ```
+
+`Authorization: Bearer` is intentionally not accepted by the authentication middleware, so a token header cannot bypass device verification. The frontend attempts silent refresh at startup, every five minutes, when the page becomes visible, and once after an eligible `401`.
+
+Default session lifetimes are:
+
+| Role | Access token | Absolute refresh window | Server inactivity rule |
+| --- | ---: | ---: | --- |
+| Consumer | 10 minutes | 90 days | Exempt |
+| Meter Reader | 8 hours | 7 days | Exempt |
+| Admin | 10 minutes | 1 hour | 15 minutes by default |
+| Super Admin | 10 minutes | 30 minutes | 15 minutes by default |
+
+Refresh rotation retains the original absolute login expiry and cannot extend a session indefinitely. See [`frontend/SESSION_PERSISTENCE.md`](frontend/SESSION_PERSISTENCE.md) for the detailed Meter Reader PWA and offline-grace behavior.
 
 ### Administrator OTP and trusted-device login
 
@@ -300,29 +366,37 @@ Administrators use two-step authentication:
 2. The backend validates the credentials but does not issue an access token yet.
 3. Brevo sends a six-digit OTP to the registered administrator email.
 4. The administrator verifies the OTP through `POST /api/auth/admin/verify-login-otp`.
-5. Successful OTP verification creates the admin JWT and a random trusted-device token in an `HttpOnly` browser cookie.
+5. Successful OTP verification creates the cookie-only session and a random trusted-device token in a separate `HttpOnly` browser cookie.
 
 Admin login codes expire after 5 minutes, allow up to five incorrect attempts, and cannot be reused after successful verification.
 
-On later logins, the backend still validates the administrator password first. If the browser presents an active trusted-device cookie belonging to the same administrator and role, the backend skips only the OTP step and issues the normal role-based access JWT. Admin access tokens expire after one hour and Super Admin access tokens after 30 minutes. A regular Admin browser remains trusted for 15 days; a Super Admin browser remains trusted for 7 days.
+On later logins, the backend still validates the administrator password first. If the browser presents an active trusted-device cookie belonging to the same administrator and role, the backend skips only the OTP step and issues the normal cookie session. Admin and Super Admin access tokens default to 10 minutes; their absolute refresh windows are 1 hour and 30 minutes respectively. A regular Admin browser remains trusted for 15 days; a Super Admin browser remains trusted for 7 days.
 
 The browser stores the raw random token only in an `HttpOnly` cookie. The database stores only its SHA-256 hash. Production cookies use `Secure` and `SameSite=None` for the deployed cross-origin frontend/backend configuration. Frontend API requests therefore use credentials, and backend CORS allows credentialed requests only from approved origins.
 
-Admin Profile Management contains one **Profile security** section with **Trusted devices**, **Change password**, and **Change email** controls. The device view shows the platform, browser, last-used time, expiry, and current device. Administrators can revoke one device or all other devices. A revoked or expired browser must complete OTP again on its next login. Revocation removes trusted-browser status; it does not cancel an access JWT that was already issued for the current role-based session. Explicit sign-out ends only the JWT/session and keeps the browser trusted, so the next sign-in on the same browser can skip OTP until expiry, manual revoke, or password change. Changing or resetting an administrator password revokes every trusted device for that account.
+Admin Profile Management contains one **Profile security** section with **Trusted devices**, **Change password**, and **Change email** controls. The device view shows the platform, browser, last-used time, expiry, and current device. Administrators can revoke one device or all other devices. A revoked or expired trusted browser must complete OTP again on its next login. Trusted-browser status is separate from the normal `user_device_sessions` fingerprint row used on every authenticated request. Explicit sign-out removes the current normal device session but retains the trusted-browser record, so the next password-validated sign-in can still skip OTP until trusted-device expiry, manual revoke, or password change. Changing or resetting an administrator password revokes every trusted device and normal device session for that account.
 
 ### Forgot-password OTP flow
 
 1. The user opens **Forgot password?** and enters the registered email.
-2. The backend sends a six-digit OTP through Brevo Transactional Email.
+2. The backend returns the same public response for registered and unregistered email addresses. When the account exists and the request is allowed, it sends a six-digit OTP through Brevo Transactional Email.
 3. The user verifies the OTP.
 4. Only verified users can open the new-password step.
 5. The reset session becomes invalid after the password is changed.
 
-The forgot-password form checks the backend account database before sending an OTP and reports when an email is not registered. This avoids consuming an email request for an unknown account, but intentionally allows account-email discovery; request throttling must remain enabled to reduce automated enumeration and email abuse.
+The uniform response and timing padding prevent the public endpoint from revealing whether an email belongs to an account. OTP issuance, verification attempts, exhaustion, and one-time consumption are enforced by database-backed challenge records.
+
+### Concurrent authentication protection
+
+- `otp_challenges` counts and consumes OTP attempts atomically in Postgres. Five incorrect guesses exhaust the challenge by default, even when requests arrive concurrently.
+- Login password checks reserve a database lease before bcrypt comparison and finalize failed attempts/lockout atomically. The default is five incorrect attempts followed by a three-minute lockout.
+- `auth_request_limits` reserves authentication-request capacity before controller execution. The limit therefore persists across backend restarts and is shared by concurrent backend instances.
+- General global and per-account traffic counters remain process-local; only authentication enforcement uses the persistent Postgres reservation.
+- Security database failures fail closed with `503` instead of falling back to a weaker in-memory counter.
 
 ### Change password while signed in
 
-The desktop account actions are hidden by default and appear after clicking the profile/account identity. Administrators and consumers open their dedicated profile pages for password and email security controls. Meter readers retain the account-menu password option.
+The desktop account actions are hidden by default and appear after clicking the profile/account identity. Administrators, consumers, and meter readers open their profile/security pages for password and email controls.
 
 The password dialog offers two verification methods:
 
@@ -331,7 +405,7 @@ The password dialog offers two verification methods:
 
 Users cannot redirect the signed-in OTP to another email address.
 
-For administrators, the Profile Management password action uses **Email OTP only**; the current-password method is intentionally unavailable.
+The shared password screen accepts the current password or lets the user continue through registered-email recovery when the current password is unavailable.
 
 ### Administrator-managed resident passwords
 
@@ -390,7 +464,9 @@ The backend independently restricts `POST /api/admins` and `POST /api/meter-read
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
 | `POST` | `/api/auth/login` | Validate account credentials and start admin OTP when required |
+| `POST` | `/api/auth/refresh` | Rotate valid refresh credentials without extending the original absolute login window |
 | `POST` | `/api/auth/admin/verify-login-otp` | Verify admin login OTP and issue the admin session |
+| `POST` | `/api/auth/admin/resend-login-otp` | Replace an eligible admin login challenge after the resend cooldown |
 | `GET` | `/api/auth/admin/trusted-devices` | List the signed-in administrator's active trusted devices |
 | `DELETE` | `/api/auth/admin/trusted-devices/:deviceId` | Revoke one trusted device owned by the signed-in administrator |
 | `DELETE` | `/api/auth/admin/trusted-devices/others` | Revoke all trusted devices except the current browser |
@@ -410,10 +486,12 @@ The backend independently restricts `POST /api/admins` and `POST /api/meter-read
 | `POST` | `/api/auth/admin/change-email` | Save the new administrator email after verification |
 | `POST` | `/api/auth/admin/staff-action/otp` | Send OTP for staff actions (manage-staff, manage-system-settings) |
 | `POST` | `/api/auth/admin/staff-action/verify` | Verify staff-action OTP and issue authorization token |
+| `GET` | `/api/auth/session-config` | Return the public inactivity configuration used by the frontend |
+| `POST` | `/api/auth/activity` | Record explicit foreground user activity for applicable staff sessions |
 | `GET` | `/api/system-settings` | List all system settings (Super Admin only) |
 | `GET` | `/api/system-settings/:key` | Get a system setting by key (Super Admin only) |
 | `PATCH` | `/api/system-settings/:key` | Update a system setting by key (Super Admin only, requires staff-action authorization) |
-| `POST` | `/api/auth/logout` | Clear device fingerprint hash from DB and end session |
+| `POST` | `/api/auth/logout` | Remove the current device-session row, clear session cookies, and end the session |
 
 ## Main API Groups
 
@@ -421,6 +499,8 @@ The backend independently restricts `POST /api/admins` and `POST /api/meter-read
 | --- | --- |
 | `/api/auth` | Authentication, OTP, session, and password security |
 | `/api/admins` | Administrator operations |
+| `/api/admin/dashboard` | Administrative dashboard metrics |
+| `/api/admin/rate-limits` | Super Admin-only rate-limit status |
 | `/api/consumers` | Consumer accounts, profiles, status changes, and confirmed flagged-account disconnection |
 | `/api/meter-readers` | Meter-reader accounts and operations |
 | `/api/consumption` | Meter readings and usage |
@@ -428,10 +508,12 @@ The backend independently restricts `POST /api/admins` and `POST /api/meter-read
 | `/api/payments` | Payment processing and history |
 | `/api/notifications` | Announcements and notification state |
 | `/api/events` | Admin-only persistent community-event CRUD and automatic consumer-notification synchronization |
+| `/api/meter-incidents` | Meter Reader incident submission and administrator resolution |
 | `/api/consumption/prediction` | Latest stored AI consumption predictions (read-only) |
 | `/api/recommendation` | Latest stored AI recommendations (read-only) |
 | `/api/reports` | Report previews, snapshots, and PDF downloads |
 | `/api/system-settings` | System-wide settings management (Super Admin only, OTP-gated) |
+| `/api/changes` | Authenticated server-sent data-change stream |
 
 ## Reading and Billing Workflow
 
@@ -440,11 +522,11 @@ Meter reader records a reading
              ↓
 Backend validates role, values, and monthly limit
              ↓
-Consumption row is inserted
+`record_consumption_and_billing` locks and validates the account/month
              ↓
 Consumption = present reading - previous reading
              ↓
-Billing row and consumer notification are created
+Consumption row, billing row, and consumer notification are committed atomically
              ↓
 Dashboards detect the updated data immediately; scheduled AI analysis processes it at 12 AM, 12 PM, or 4 PM Asia/Manila
 ```
@@ -456,6 +538,7 @@ Opening or refreshing Analytics only reads stored results and never initiates
 Gemini generation.
 
 - A consumer can have only one accepted reading for a given month.
+- Reading and billing creation is one Postgres transaction; a partial financial record is not committed.
 - Payment-backed consumption records are protected from silent mutation.
 - Notifications may target one consumer or be system-wide.
 - Notification read state is stored separately for each consumer.
@@ -509,13 +592,14 @@ WaterWise enforces payment order in both the frontend and backend:
 4. Cash tendered may exceed the total; excess returns as change. GCash payments must equal the applied amount, cannot exceed the total, and require a reference number.
 5. Payment date is read-only Manila today. Idempotency keys cover the whole allocation.
 
-The relevant payment endpoint is POST /api/payments/allocate. Direct API calls are subject to the same waterfall rules above. Legacy POST /api/payments (single-bill, billingId) remains for backward compat.
+The relevant payment endpoint is POST /api/payments/allocate. Direct API calls are subject to the same waterfall rules above. `record_payment_waterfall` uses row/advisory locks, while `payment_waterfall_requests.idempotency_key` guarantees that a retried submission cannot record the same tender twice. Legacy POST /api/payments (single-bill, billingId) remains for backward compatibility.
 
 ## Flagged Accounts and Disconnection
 
 - New bills are due on the 10th day of the month after their reading/billing date. Existing stored due dates are preserved.
 - A resident is flagged when three or more monthly bills are past due and still have a remaining balance. Unpaid and partially paid overdue bills both count.
 - The notification scheduler creates a one-time critical `disconnection_warning` when the resident enters the three-day grace period.
+- Reminder and disconnection scans paginate unpaid bills instead of stopping at Supabase's first 1,000 rows.
 - The Flagged Accounts action shows a three-day countdown. After three complete grace days, **Confirm disconnection** becomes available and remains a manual administrator action.
 - Flagging and grace expiry do **not** automatically disconnect an account. Payments remain available and can remove eligibility.
 - `POST /api/consumers/:id/disconnect` rechecks the overdue-bill count and grace deadline before changing the consumer status to `disconnected`.
@@ -546,6 +630,11 @@ npm start
 
 ### Security Fixes
 
+- **Concurrent OTP protection** — OTP attempts and one-time consumption are enforced atomically through `otp_challenges`; parallel guesses cannot bypass the five-attempt limit.
+- **Atomic login protection** — Per-account password checks use a Postgres lease, atomic failed-attempt updates, and a persistent authentication-request limiter.
+- **Cookie-only device-bound sessions** — Browser authentication uses `HttpOnly` cookies; Bearer headers cannot select an identity or bypass the mandatory `user_device_sessions` fingerprint check.
+- **Account-enumeration resistance** — Forgot-password returns a uniform public response for registered and unregistered email addresses.
+- **Owner checks** — Resident bills, payments, readings, notifications, and profiles remain protected by role/owner middleware.
 - **Removed plaintext password fallback** — `authModels.js` now rejects non-bcrypt passwords instead of silently accepting them.
 - **Fixed password hash leakage** — `resetAccountPassword` returns `boolean` instead of the full account object with `previousPassword` hash.
 - **Push subscription endpoint validation** — `pushSubscriptionModels.js` now validates that push subscription endpoints are from recognized push services (Google, Apple, Mozilla, Amazon). Invalid endpoints are rejected.
@@ -553,6 +642,8 @@ npm start
 
 ### Bug Fixes
 
+- **Large reminder datasets** — Notification scheduling now paginates unpaid billing records beyond 1,000 rows.
+- **Mobile bill navigation** — Dashboard bill actions carry the intended billing period so the Bills page can open the matching month.
 - **Null guard on ConsumerHome name split** — `ConsumerHome.jsx` now falls back to "Resident" if `account.name` is null or undefined, preventing a crash on render.
 - **Toast hook inconsistency** — `AdminSettingsPage.jsx` now uses the correct `const toast = useToast()` pattern instead of the broken `const { toast } = useToast()` destructuring.
 - **Missing isOpen prop on OTP modal** — `ConsumerManagementPage.jsx` password-change OTP modal now uses `isOpen={Boolean(passwordChallenge)}` with optional chaining for the description, matching the standard Modal pattern.
@@ -584,41 +675,45 @@ This is expected until the emailed OTP is verified. The admin access token is is
 
 ### Login redirects back to `/login`
 
-- Confirm `accessToken` and `user` exist in browser `sessionStorage`.
-- Confirm the returned role is `admin`, `meter-reader`, or `consumer`.
+- Confirm the login response set `HttpOnly` `waterwise_session` and `waterwise_refresh` cookies.
+- Confirm the returned role is `admin`, `super-admin`, `meter-reader`, or `consumer`.
 - Verify the system clock so JWT expiry checks remain accurate.
-- Confirm protected requests include the Bearer token.
+- Confirm protected requests include `X-Device-Fingerprint` and send cookies with credentials.
+- Check whether the role's absolute refresh window expired or the current device-session row was revoked/expired.
 
 ### Frontend cannot connect to the backend
 
 - Confirm the backend is running on port `5000`.
 - Confirm Vite is proxying `/api` to the correct backend address.
-- Keep `VITE_API_URL=/api` when using the development proxy.
+- Set `WATERWISE_BACKEND_ORIGIN=http://127.0.0.1:5000` before starting the main frontend, or omit it to use that same default.
 - If the frontend is opened through a private LAN address, use Vite port `5173` and restart the backend after changing CORS settings.
 
 ## Security Notes
 
 - Never commit `.env` files or production secrets.
 - Password hashing, JWT generation, OTP validation, and authorization belong to the backend.
-- Email OTP challenges are short-lived and bound to the account's current password state.
+- Email OTP challenges are short-lived, bound to their intended account/action, attempt-limited, and atomically consumed in Postgres.
 - Trusted-device cookies contain random secrets, use `HttpOnly`, and are validated against hashed, expiring, revocable database records.
 - Resident password authorization is required only when a consumer update contains `password`; it is bound to the acting administrator and target resident and is single-use.
-- The frontend must never create an authenticated session before the backend returns a valid access token.
+- The frontend must never create an authenticated session before the backend sets valid session cookies.
 - Validate ownership and role permissions on every protected endpoint.
 - Supabase Row Level Security blocks direct browser access to protected tables; database operations must pass through the authenticated Express backend using the server-only service-role key.
-- Device fingerprint binding prevents cross-device token theft by verifying browser properties on every API request.
+- Device fingerprint binding prevents a copied cookie/token from working without a matching, active `user_device_sessions` row.
+- Keep payment idempotency keys and the SQL transaction boundaries for consumption, billing, and waterfall allocation.
 
 ## Device Fingerprint Security
 
-WaterWise implements device fingerprint binding to prevent JWT access token theft across devices. If an attacker steals an access token, they cannot use it from a different device or browser.
+WaterWise binds every cookie-authenticated session to an enrolled device fingerprint. A copied session or refresh cookie is insufficient without the matching fingerprint and an active, unexpired `user_device_sessions` row.
 
 ### How it works
 
-1. **Client generates a fingerprint** from browser properties (userAgent, screen size, timezone, hardware concurrency, touch points, language).
-2. **Fingerprint is regenerated on every request** — not cached in `sessionStorage`.
+1. **Client generates a fingerprint** from browser properties (user agent, language, platform, timezone, hardware concurrency, and touch points). Screen dimensions are excluded so rotation, zoom, and resizing do not change it.
+2. **Fingerprint is regenerated on every request** — it is not stored as a reusable authentication secret.
 3. **Fingerprint is sent** as the `X-Device-Fingerprint` request header with every API call.
-4. **Server hashes the fingerprint** (SHA-256) and compares it with the stored hash in the database.
-5. **Match** → request allowed. **Mismatch** → 401 "Session device mismatch".
+4. **Server hashes the fingerprint again** with SHA-256 and compares it against active rows owned by the cookie identity and role.
+5. **Match** → request allowed and `last_used_at` is refreshed. **Missing, expired, or mismatched row** → `401`.
+
+Because the user-agent string is still one input, a browser update that changes it can require a fresh login. The database supports multiple enrolled devices per account, but each request must match one current row.
 
 ### Login flow
 
@@ -627,9 +722,9 @@ Client sends fingerprint in X-Device-Fingerprint header
                     ↓
 Server hashes the fingerprint (SHA-256)
                     ↓
-Server stores hash in user's DB row (device_fingerprint_hash column)
+Server upserts an expiring row in user_device_sessions
                     ↓
-Server returns JWT (no fingerprint in JWT payload)
+Server sets HttpOnly access and refresh cookies
 ```
 
 ### API request flow
@@ -639,9 +734,9 @@ Client regenerates fingerprint from browser properties
                     ↓
 Client sends fingerprint in X-Device-Fingerprint header
                     ↓
-Server reads JWT → gets userId, role
+Server reads waterwise_session cookie → gets userId, role
                     ↓
-Server queries DB → gets stored device_fingerprint_hash
+Server queries active user_device_sessions rows for that identity
                     ↓
 Server hashes incoming fingerprint → compares with stored hash
                     ↓
@@ -656,29 +751,25 @@ Match → allow | Mismatch → 401
 | Chrome → Edge (same device) | ❌ Blocked (different `userAgent`) |
 | Desktop → Mobile | ❌ Blocked (different screen, hardware) |
 | Different computer | ❌ Blocked (different everything) |
-| Copy JWT only to another device | ❌ Blocked (fingerprint mismatch) |
+| Copy cookies/token only to another device | ❌ Blocked (fingerprint mismatch) |
 
 ### Logout fingerprint revocation
 
-When a user logs out, the `device_fingerprint_hash` is cleared from the database. This ensures the fingerprint cannot be reused after logout. For admins, logout does not revoke the trusted-device cookie/DB row, so the same browser can still skip OTP on its next sign-in.
+When a user logs out, the matching `user_device_sessions` row for the current fingerprint is deleted and both normal session cookies are cleared. Other enrolled devices are not removed by a normal single-device logout. For administrators, logout does not revoke the separate `admin_trusted_devices` record, so the same browser can still skip login OTP after its password is validated until that trusted record expires or is revoked.
 
 ```text
 Frontend calls POST /api/auth/logout
                     ↓
-Server clears device_fingerprint_hash from DB
+Server deletes the current user_device_sessions row
                     ↓
-Frontend clears JWT from sessionStorage
+Server clears waterwise_session and waterwise_refresh cookies
+                    ↓
+Frontend clears minimal local account/session state
 ```
 
 ### Database migration
 
-Run this SQL in Supabase SQL Editor to add the fingerprint column:
-
-```sql
-ALTER TABLE admins ADD COLUMN IF NOT EXISTS device_fingerprint_hash VARCHAR(64);
-ALTER TABLE consumers ADD COLUMN IF NOT EXISTS device_fingerprint_hash VARCHAR(64);
-ALTER TABLE meter_readers ADD COLUMN IF NOT EXISTS device_fingerprint_hash VARCHAR(64);
-```
+`backend/db/full_setup_migration.sql` creates `user_device_sessions`, its unique account/role/fingerprint key, expiry indexes, and RLS. There is no longer a single `device_fingerprint_hash` column on each account table.
 
 ### Relevant files
 
@@ -686,7 +777,8 @@ ALTER TABLE meter_readers ADD COLUMN IF NOT EXISTS device_fingerprint_hash VARCH
 | --- | --- |
 | `frontend/src/utils/deviceFingerprint.js` | Fingerprint generation from browser properties |
 | `frontend/src/services/apiClient.js` | Attaches `X-Device-Fingerprint` header to all requests |
-| `backend/controllers/authControllers.js` | Stores fingerprint hash on login, clears on logout |
-| `backend/middleware/authMiddleware.js` | Verifies fingerprint hash against DB on every request |
+| `backend/controllers/authControllers.js` | Enrolls the device on login and removes the current row on logout |
+| `backend/models/deviceFingerprintModels.js` | Creates, lists, touches, expires, and revokes device-session rows |
+| `backend/middleware/authMiddleware.js` | Requires cookie authentication and verifies the fingerprint on every protected request |
 | `backend/routes/authRoutes.js` | `POST /api/auth/logout` endpoint |
-| `backend/db/fingerprint_migration.sql` | Database migration to add fingerprint column |
+| `backend/db/full_setup_migration.sql` | Creates `user_device_sessions` and its RLS/indexes |

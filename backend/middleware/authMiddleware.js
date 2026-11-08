@@ -32,11 +32,9 @@ function hashPasswordState(passwordHash) {
 }
 
 export async function authenticate(req, res, next) {
-  const authorization = req.get("authorization") ?? "";
-  const [scheme, bearerToken] = authorization.split(" ");
-  const cookieToken = readSessionToken(req);
-  const token = scheme === "Bearer" && bearerToken ? bearerToken : cookieToken || "";
-  const authMethod = scheme === "Bearer" && bearerToken ? "bearer" : cookieToken ? "cookie" : "none";
+  // Browser clients authenticate through the HttpOnly session cookie only.
+  // Authorization headers cannot select another identity or bypass device checks.
+  const token = readSessionToken(req);
 
   if (!token) {
     return res.status(401).json({
@@ -92,24 +90,22 @@ export async function authenticate(req, res, next) {
     // unexpired device row. Fail closed: an empty list (all expired or none
     // enrolled) rejects the request. getDeviceFingerprints already excludes
     // expired rows.
-    if (authMethod === "cookie" && !requestFingerprint) {
+    if (!requestFingerprint) {
       return res.status(401).json({
         success: false,
         message: "Session device verification is required. Please sign in again.",
       });
     }
-    if (requestFingerprint) {
-      const storedHashes = await getDeviceFingerprints(userId, payload.role);
-      const requestHash = hashFingerprint(requestFingerprint);
-      const matched = storedHashes.some((r) => r.fingerprint_hash === requestHash);
-      if (!matched) {
-        return res.status(401).json({
-          success: false,
-          message: "Session device mismatch. Please sign in again.",
-        });
-      }
-      touchDeviceFingerprint(userId, payload.role, requestHash).catch(() => {});
+    const storedHashes = await getDeviceFingerprints(userId, payload.role);
+    const requestHash = hashFingerprint(requestFingerprint);
+    const matched = storedHashes.some((r) => r.fingerprint_hash === requestHash);
+    if (!matched) {
+      return res.status(401).json({
+        success: false,
+        message: "Session device mismatch. Please sign in again.",
+      });
     }
+    touchDeviceFingerprint(userId, payload.role, requestHash).catch(() => {});
 
     // 15-minute inactivity expiry: the JWT may still be within its absolute
     // lifetime, but it must stop working once the account has been idle.
