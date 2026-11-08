@@ -153,14 +153,14 @@ function clearTrustedDeviceCookie(res, role, req) {
 }
 
 function getSessionCookieMaxAgeMs(role) {
-  // Meter-reader PWA + consumer 90-day session: persistent cookies so tab
-  // close/relaunch survives. Access is short-lived (consumer 15m); the long
-  // refresh cookie (consumer 90d absolute) renews it in the background.
-  // Admin + super-admin also get persistent cookies matching their refresh
-  // absolute so tab-reopen can restore via refresh without re-login.
+  // Persistent cookies allow tab/PWA close and relaunch. Meter readers keep
+  // the access-cookie lifetime aligned with the shared access-token duration;
+  // their separate refresh cookie restores access within its absolute window.
+  // Other roles keep the access cookie through their refresh window so a
+  // reopened app can immediately attempt silent refresh.
   if (role === "meter-reader") {
     const duration = getAccessTokenDuration(role);
-    return durationToMs(duration, 8 * 60 * 60 * 1000);
+    return durationToMs(duration, 10 * 60 * 1000);
   }
   const refreshDuration = getRefreshTokenDuration(role);
   return durationToMs(refreshDuration, 90 * 24 * 60 * 60 * 1000);

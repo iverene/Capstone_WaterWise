@@ -280,11 +280,8 @@ RATE_LIMIT_CONSUMER_MAX=300
 RATE_LIMIT_STAFF_MAX=1000
 RATE_LIMIT_WINDOW_MS=600000
 
-# Role session defaults
-JWT_EXPIRES_CONSUMER=10m
-JWT_EXPIRES_METER_READER=8h
-JWT_EXPIRES_ADMIN=10m
-JWT_EXPIRES_SUPER_ADMIN=10m
+# Shared access-token lifetime for every role
+JWT_EXPIRES=10m
 REFRESH_EXPIRES_CONSUMER=90d
 REFRESH_EXPIRES_METER_READER=7d
 REFRESH_EXPIRES_ADMIN=1h
@@ -352,11 +349,13 @@ Default session lifetimes are:
 | Role | Access token | Absolute refresh window | Server inactivity rule |
 | --- | ---: | ---: | --- |
 | Consumer | 10 minutes | 90 days | Exempt |
-| Meter Reader | 8 hours | 7 days | Exempt |
+| Meter Reader | 10 minutes | 7 days | Exempt |
 | Admin | 10 minutes | 1 hour | 15 minutes by default |
 | Super Admin | 10 minutes | 30 minutes | 15 minutes by default |
 
 Refresh rotation retains the original absolute login expiry and cannot extend a session indefinitely. See [`frontend/SESSION_PERSISTENCE.md`](frontend/SESSION_PERSISTENCE.md) for the detailed Meter Reader PWA and offline-grace behavior.
+
+For every role, the corresponding `user_device_sessions` row follows the same absolute `REFRESH_EXPIRES_<ROLE>` duration. Changing `REFRESH_EXPIRES_METER_READER`, for example, automatically changes the Meter Reader device-session lifetime; no separate device-days environment variable is required.
 
 ### Administrator OTP and trusted-device login
 

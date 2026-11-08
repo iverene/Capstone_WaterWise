@@ -28,12 +28,7 @@ export function getJwtSecret() {
   return secret;
 }
 
-const DEFAULT_ACCESS_TOKEN_DURATION_BY_ROLE = {
-  consumer: "10m",
-  "meter-reader": "8h",
-  admin: "10m",
-  "super-admin": "10m",
-};
+const DEFAULT_ACCESS_TOKEN_DURATION = "10m";
 
 // Absolute refresh window from first login per role (auto-logout after this).
 const DEFAULT_REFRESH_TOKEN_DURATION_BY_ROLE = {
@@ -86,13 +81,17 @@ function readPositiveInt(envName, fallback, min, max) {
 }
 
 export function getAccessTokenDuration(role) {
-  const fallback = DEFAULT_ACCESS_TOKEN_DURATION_BY_ROLE[role] ?? "1h";
-  const envName = ACCESS_TOKEN_DURATION_ENV_BY_ROLE[role];
-  const raw = envName ? (process.env[envName] ?? "").trim() : "";
+  const fallback = DEFAULT_ACCESS_TOKEN_DURATION;
+  const roleEnvName = ACCESS_TOKEN_DURATION_ENV_BY_ROLE[role];
+  const roleOverride = roleEnvName ? (process.env[roleEnvName] ?? "").trim() : "";
+  const sharedValue = (process.env.JWT_EXPIRES ?? "").trim();
+  const raw = roleOverride || sharedValue;
+  const envName = roleOverride ? roleEnvName : "JWT_EXPIRES";
   if (!raw) return fallback;
   if (!isValidJwtDuration(raw)) {
-    if (!warnedInvalidDurations.has(role)) {
-      warnedInvalidDurations.add(role);
+    const warningKey = `access-${role}-${envName}`;
+    if (!warnedInvalidDurations.has(warningKey)) {
+      warnedInvalidDurations.add(warningKey);
       console.warn(
         `Invalid ${envName} value "${raw}"; using default "${fallback}". ` +
           `Use seconds (e.g. 3600) or a duration string (e.g. 30m, 1h).`,
@@ -123,10 +122,9 @@ export function getRefreshTokenDuration(role = "consumer") {
 
 // --- Device session expiry (user_device_sessions.expires_at) ---
 //
-// A device row is trusted for the role's absolute session lifetime
-// (refresh-token lifetime per role; 7 days for meter readers who have no
-// a small grace so a still-valid access token never
-// 401s on device grounds alone.
+// A device row follows the role's absolute refresh-token lifetime. A small
+// grace period ensures that an already-issued access token is not rejected
+// only because the device-row expiry boundary was reached first.
 
 const MS_PER_UNIT = {
   ms: 1,
@@ -164,12 +162,8 @@ const DEFAULT_DEVICE_SESSION_MS_BY_ROLE = {
 };
 
 export function getDeviceSessionLifetimeMs(role) {
-  if (role === "meter-reader") {
-    // Match the refresh window while retaining the offline device-trust setting.
-    // Optional override; defaults apply when unset or invalid.
-    const days = readPositiveInt("DEVICE_SESSION_DAYS_METER_READER", 7, 1, 90);
-    return Math.max(days * 24 * 60 * 60 * 1000, parseJwtDurationToMs(getRefreshTokenDuration(role), days * 24 * 60 * 60 * 1000));
-  }
+  // Every role's enrolled device row follows the same absolute refresh window.
+  // Changing REFRESH_EXPIRES_<ROLE> therefore changes both lifetimes together.
   const fallback = DEFAULT_DEVICE_SESSION_MS_BY_ROLE[role] ?? DEFAULT_DEVICE_SESSION_MS_BY_ROLE.consumer;
   return parseJwtDurationToMs(getRefreshTokenDuration(role), fallback);
 }

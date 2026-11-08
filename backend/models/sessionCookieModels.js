@@ -29,9 +29,8 @@ export function sessionCookieOptions(req, maxAgeMs) {
   // CHIPS partitioned to match trusted-device cookie on cross-site HTTPS.
   // Plain HTTP localhost ignores it; HTTPS browsers enforce Secure + SameSite=None with it.
   if (secure) options.partitioned = true;
-  // Meter-reader PWA: persistent cookie so closing/clearing the tab does not
-  // drop the session. Bounded by the 8h JWT expiry. Other roles stay
-  // session-only (no maxAge/expires).
+  // Callers provide the appropriate persistent lifetime for each role so a
+  // browser/PWA close does not remove the cookie before its intended window.
   if (Number.isFinite(maxAgeMs) && maxAgeMs > 0) {
     options.maxAge = Math.floor(maxAgeMs);
     options.expires = new Date(Date.now() + Math.floor(maxAgeMs));
