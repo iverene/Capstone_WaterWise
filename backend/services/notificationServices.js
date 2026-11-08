@@ -10,6 +10,45 @@ import {
 const DEFAULT_REMINDER_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const UPCOMING_DUE_WINDOW_DAYS = 3;
 
+const BILLING_PAGE_SIZE = 500;
+const NOTIFICATION_BATCH_SIZE = 200;
+
+async function fetchOutstandingReminderBills() {
+  const outstanding = fields => supabase.from("billing").select(fields)
+    .gt("remaining_balance", 0).neq("status", "Paid");
+  // Bound the scan so new bills arriving during a run wait until the next run.
+  const { data: latest, error: latestError } = await outstanding("id").order("id", { ascending: false }).limit(1);
+  if (latestError) throw new Error("Failed to retrieve bills for reminders: " + latestError.message);
+  if (!Array.isArray(latest)) throw new Error("Invalid billing reminder response.");
+  if (latest.length === 0) return { bills: [], pagesScanned: 0 };
+  const upperId = Number(latest[0].id);
+  if (!Number.isSafeInteger(upperId) || upperId < 1) throw new Error("Invalid billing reminder cursor.");
+
+  const bills = [];
+  let cursor = 0, pagesScanned = 0;
+  while (cursor < upperId) {
+    const { data, error } = await outstanding("id, user_id, billing_date, due_date, remaining_balance, status")
+      .gt("id", cursor).lte("id", upperId)
+      .order("id", { ascending: true }).limit(BILLING_PAGE_SIZE);
+    if (error) throw new Error("Failed to retrieve bills for reminders: " + error.message);
+    if (!Array.isArray(data)) throw new Error("Invalid billing reminder page.");
+    pagesScanned++;
+    if (data.length === 0) break;
+    for (const bill of data) {
+      const id = Number(bill.id);
+      if (!Number.isSafeInteger(id) || id <= cursor || id > upperId) {
+        throw new Error("Billing reminder pagination did not advance in ID order.");
+      }
+      cursor = id;
+      bills.push(bill);
+    }
+    // Never treat a short page as completion: the deployed API cap may be
+    // lower than our requested page size. Continue after the last returned ID.
+  }
+  return { bills, pagesScanned };
+}
+
+
 export { currentManilaDate };
 
 const currency = (value) =>
@@ -70,17 +109,7 @@ const reminderForBill = (bill, today) => {
 export async function processBillingReminders({ today = currentManilaDate() } = {}) {
   dateAtUtcMidnight(today);
   const reminderWindowEnd = addDays(today, UPCOMING_DUE_WINDOW_DAYS);
-  const { data: bills, error: billingError } = await supabase
-    .from("billing")
-    .select("id, user_id, billing_date, due_date, remaining_balance, status")
-    .gt("remaining_balance", 0)
-    .neq("status", "Paid");
-
-  if (billingError) {
-    throw new Error(`Failed to retrieve bills for reminders: ${billingError.message}`);
-  }
-
-  const outstandingBills = bills ?? [];
+  const { bills: outstandingBills, pagesScanned } = await fetchOutstandingReminderBills();
   const reminders = outstandingBills
     .filter((bill) => bill.due_date <= reminderWindowEnd)
     .map((bill) => reminderForBill(bill, today));
@@ -120,24 +149,50 @@ export async function processBillingReminders({ today = currentManilaDate() } = 
     })
     .filter(Boolean);
   const notifications = [...reminders, ...disconnectionNotices];
-  if (notifications.length === 0) {
-    return { checked: 0, created: 0, date: today };
-  }
-
-  const { data, error } = await supabase
-    .from("notifications")
-    .upsert(notifications, { ignoreDuplicates: true, onConflict: "event_key" })
-    .select("id, event_key");
-
-  if (error) {
-    throw new Error(`Failed to create billing reminders: ${error.message}`);
-  }
-
-  return {
-    checked: notifications.length,
-    created: data?.length ?? 0,
-    date: today,
+  const progress = {
+    billsFetched: outstandingBills.length, pagesScanned,
+    checked: notifications.length, attempted: 0, created: 0,
+    batchesCompleted: 0, date: today,
   };
+  let writeOutcomeUnknown = false;
+  try {
+    for (let from = 0; from < notifications.length; from += NOTIFICATION_BATCH_SIZE) {
+      const batch = notifications.slice(from, from + NOTIFICATION_BATCH_SIZE);
+      progress.attempted += batch.length;
+      // A network failure may occur after a committed batch. Notify clients to
+      // refresh in that case; event_key makes a later retry safe.
+      writeOutcomeUnknown = true;
+      const { count, error } = await supabase.from("notifications")
+        .upsert(batch, { ignoreDuplicates: true, onConflict: "event_key", count: "exact" });
+      if (error) throw new Error(error.message);
+      // Count affected rows without requesting a potentially capped representation.
+      if (!Number.isInteger(count) || count < 0 || count > batch.length) {
+        throw new Error("Notification insert count was not available.");
+      }
+      progress.created += count;
+      progress.batchesCompleted++;
+      writeOutcomeUnknown = false;
+    }
+    return progress;
+  } catch (cause) {
+    const error = new Error(
+      "Failed to create billing reminders after " + progress.batchesCompleted +
+      " completed batch(es), " + progress.created + " confirmed creation(s): " + cause.message,
+      { cause },
+    );
+    error.progress = { ...progress, writeOutcomeUnknown };
+    throw error;
+  } finally {
+    // Publish even if a later batch failed, so successfully written reminders
+    // can appear immediately. Duplicate-only reruns need no change event.
+    if (progress.created > 0 || writeOutcomeUnknown) {
+      try {
+        publishDataChange({ actor: null, method: "SYSTEM", path: "/api/notifications" });
+      } catch (error) {
+        console.error("Notification change event failed:", error.message);
+      }
+    }
+  }
 }
 
 export function startNotificationReminderScheduler() {
@@ -152,14 +207,11 @@ export function startNotificationReminderScheduler() {
     isRunning = true;
     try {
       const result = await processBillingReminders();
-      if (result.created > 0) {
-        publishDataChange({ actor: null, method: "SYSTEM", path: "/api/notifications" });
-      }
       console.log(
-        `Notification reminders checked ${result.checked} bill(s); created ${result.created}.`,
+        `Notification reminders fetched ${result.billsFetched} bill(s) in ${result.pagesScanned} page(s); attempted ${result.attempted} notification(s) in ${result.batchesCompleted} batch(es); created ${result.created}.`,
       );
     } catch (error) {
-      console.error("Notification reminder processing failed:", error.message);
+      console.error("Notification reminder processing failed:", error.message, error.progress ?? {});
     } finally {
       isRunning = false;
     }

@@ -1912,6 +1912,14 @@ ON meter_incidents (consumer_id, effective_date DESC);
 CREATE INDEX IF NOT EXISTS idx_meter_incidents_review
 ON meter_incidents (review_status, status);
 
+-- Meter incidents are accessed only through the authenticated backend.
+-- With no browser policies, RLS denies direct anon/authenticated access;
+-- service_role and SECURITY DEFINER database functions retain access.
+ALTER TABLE public.meter_incidents ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.meter_incidents FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.meter_incidents TO service_role;
+GRANT USAGE, SELECT ON SEQUENCE public.meter_incidents_id_seq TO service_role;
+
 -- Keep legacy review columns for compatibility, but the inventory workflow no
 -- longer blocks readings or payments on a pending review.
 UPDATE meter_incidents
@@ -2362,3 +2370,189 @@ DROP TRIGGER IF EXISTS trg_prevent_payment_on_held_incident ON payments;
 DROP FUNCTION IF EXISTS prevent_payment_on_held_meter_incident();
 
 COMMIT;
+
+
+-- BEGIN OTP CHALLENGE HARDENING (Risk 1)
+-- Apply this section before the backend update. Legacy pending codes must be reissued.
+CREATE TABLE IF NOT EXISTS public.otp_challenges (
+ challenge_id TEXT PRIMARY KEY,
+ scope_key TEXT NOT NULL CHECK (scope_key ~ '^[a-f0-9]{64}$'),
+ token_hash TEXT NOT NULL CHECK (token_hash ~ '^[a-f0-9]{64}$'),
+ account_id INTEGER NOT NULL CHECK (account_id > 0),
+ account_role TEXT NOT NULL CHECK (account_role IN ('consumer','meter-reader','admin','super-admin')),
+ purpose TEXT NOT NULL,
+ otp_hash TEXT NOT NULL CHECK (otp_hash ~ '^[a-f0-9]{64}$'),
+ max_attempts INTEGER NOT NULL CHECK (max_attempts BETWEEN 1 AND 10),
+ attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0 AND attempts <= max_attempts),
+ expires_at TIMESTAMPTZ NOT NULL,
+ used_at TIMESTAMPTZ, revoked_at TIMESTAMPTZ,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS idx_otp_challenges_scope ON public.otp_challenges(scope_key)
+ WHERE used_at IS NULL AND revoked_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_otp_challenges_expiry ON public.otp_challenges(expires_at);
+ALTER TABLE public.otp_challenges ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.otp_challenges FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.otp_challenges TO service_role;
+CREATE OR REPLACE FUNCTION public.issue_otp_challenge(
+ p_challenge_id TEXT, p_scope_key TEXT, p_token_hash TEXT,
+ p_account_id INTEGER, p_account_role TEXT, p_purpose TEXT,
+ p_otp_hash TEXT, p_expires_at TIMESTAMPTZ, p_max_attempts INTEGER
+) RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+ IF p_expires_at IS NULL OR p_expires_at <= clock_timestamp()
+    OR p_challenge_id IS NULL OR length(p_challenge_id) NOT BETWEEN 1 AND 200
+    OR p_scope_key IS NULL OR p_scope_key !~ '^[a-f0-9]{64}$'
+    OR p_purpose IS NULL OR p_purpose NOT IN (
+      'waterwise-admin-login-otp','waterwise-consumer-email-change-otp',
+      'waterwise-password-reset-otp','waterwise-staff-action-otp','waterwise-consumer-password-otp') THEN
+   RAISE EXCEPTION 'Invalid OTP challenge';
+ END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended('waterwise-otp:' || p_scope_key,0));
+ UPDATE public.otp_challenges SET revoked_at = clock_timestamp()
+ WHERE scope_key = p_scope_key AND used_at IS NULL AND revoked_at IS NULL;
+ INSERT INTO public.otp_challenges(challenge_id,scope_key,token_hash,account_id,
+   account_role,purpose,otp_hash,expires_at,max_attempts)
+ VALUES(p_challenge_id,p_scope_key,p_token_hash,p_account_id,p_account_role,
+   p_purpose,p_otp_hash,p_expires_at,p_max_attempts);
+ RETURN jsonb_build_object('status','issued');
+END;
+$$;
+CREATE OR REPLACE FUNCTION public.verify_otp_challenge(
+ p_challenge_id TEXT, p_token_hash TEXT, p_otp_hash TEXT
+) RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+ challenge public.otp_challenges%ROWTYPE;
+ next_attempt INTEGER;
+BEGIN
+ SELECT * INTO challenge FROM public.otp_challenges
+ WHERE challenge_id = p_challenge_id FOR UPDATE;
+ IF NOT FOUND OR p_token_hash IS DISTINCT FROM challenge.token_hash THEN
+   RETURN jsonb_build_object('status','invalid');
+ END IF;
+ IF challenge.revoked_at IS NOT NULL THEN RETURN jsonb_build_object('status','revoked'); END IF;
+ IF challenge.used_at IS NOT NULL THEN RETURN jsonb_build_object('status','used'); END IF;
+ IF challenge.expires_at <= clock_timestamp() THEN RETURN jsonb_build_object('status','expired'); END IF;
+ IF challenge.attempts >= challenge.max_attempts THEN
+   RETURN jsonb_build_object('status','exhausted','remaining_attempts',0);
+ END IF;
+ next_attempt := challenge.attempts + 1;
+ UPDATE public.otp_challenges SET attempts = next_attempt,
+   used_at = CASE WHEN p_otp_hash = challenge.otp_hash THEN clock_timestamp() ELSE NULL END
+ WHERE challenge_id = challenge.challenge_id;
+ -- Return failures: raising would roll back the increment.
+ RETURN jsonb_build_object('status',CASE WHEN p_otp_hash = challenge.otp_hash
+   THEN 'verified' ELSE 'incorrect' END,'remaining_attempts',challenge.max_attempts-next_attempt);
+END;
+$$;
+REVOKE ALL ON FUNCTION public.issue_otp_challenge(TEXT,TEXT,TEXT,INTEGER,TEXT,TEXT,TEXT,TIMESTAMPTZ,INTEGER) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.verify_otp_challenge(TEXT,TEXT,TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.issue_otp_challenge(TEXT,TEXT,TEXT,INTEGER,TEXT,TEXT,TEXT,TIMESTAMPTZ,INTEGER) TO service_role;
+GRANT EXECUTE ON FUNCTION public.verify_otp_challenge(TEXT,TEXT,TEXT) TO service_role;
+-- END OTP CHALLENGE HARDENING
+
+
+-- BEGIN LOGIN HARDENING (Risk 2)
+-- Apply before deploying the matching backend. Existing lockout columns are reused.
+CREATE TABLE IF NOT EXISTS public.auth_request_limits (
+ key TEXT PRIMARY KEY,
+ request_count INTEGER NOT NULL DEFAULT 0 CHECK(request_count >= 0),
+ reset_at TIMESTAMPTZ NOT NULL,
+ lease_token TEXT,
+ lease_expires_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_auth_request_limits_reset ON public.auth_request_limits(reset_at);
+ALTER TABLE public.auth_request_limits ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.auth_request_limits FROM PUBLIC,anon,authenticated;
+GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.auth_request_limits TO service_role;
+
+-- Fixed-window request accounting happens BEFORE dispatch, including in-flight requests.
+CREATE OR REPLACE FUNCTION public.reserve_auth_request(p_key TEXT,p_max INTEGER,p_window_ms INTEGER)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path=public AS $$
+DECLARE bucket public.auth_request_limits%ROWTYPE;
+BEGIN
+ IF p_key IS NULL OR p_key !~ '^request:[a-f0-9]{64}$' OR p_max IS NULL OR p_max<1
+    OR p_window_ms IS NULL OR p_window_ms<1000 THEN RAISE EXCEPTION 'Invalid limiter parameters'; END IF;
+ INSERT INTO public.auth_request_limits(key,reset_at) VALUES(p_key,clock_timestamp()) ON CONFLICT DO NOTHING;
+ SELECT * INTO bucket FROM public.auth_request_limits WHERE key=p_key FOR UPDATE;
+ IF bucket.reset_at<=clock_timestamp() THEN
+   bucket.request_count:=0; bucket.reset_at:=clock_timestamp()+p_window_ms*interval '1 millisecond';
+ END IF;
+ IF bucket.request_count>=p_max THEN
+   RETURN jsonb_build_object('allowed',false,'count',bucket.request_count,'retry_after_seconds',GREATEST(1,CEIL(EXTRACT(EPOCH FROM bucket.reset_at-clock_timestamp()))));
+ END IF;
+ UPDATE public.auth_request_limits SET request_count=bucket.request_count+1,reset_at=bucket.reset_at WHERE key=p_key;
+ RETURN jsonb_build_object('allowed',true,'count',bucket.request_count+1,'retry_after_seconds',GREATEST(1,CEIL(EXTRACT(EPOCH FROM bucket.reset_at-clock_timestamp()))));
+END;
+$$;
+
+-- Hold a short-lived logical lease across bcrypt's asynchronous work. An account
+-- has at most one password check in flight per lockout context across all instances.
+CREATE OR REPLACE FUNCTION public.begin_account_password_check(p_role TEXT,p_account_id INTEGER,p_context TEXT,p_lease_token TEXT)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path=public AS $$
+DECLARE tab TEXT; fail_col TEXT; lock_col TEXT; account JSONB; bucket public.auth_request_limits%ROWTYPE;
+ lock_time TIMESTAMPTZ; k TEXT;
+BEGIN
+ IF p_role IS NULL OR p_role NOT IN ('admin','super-admin','consumer','meter-reader')
+    OR p_account_id IS NULL OR p_account_id<1 OR p_context IS NULL OR p_context NOT IN ('login','staff-action')
+    OR (p_context='staff-action' AND p_role<>'super-admin') OR p_lease_token IS NULL OR length(p_lease_token) NOT BETWEEN 1 AND 100 THEN
+   RAISE EXCEPTION 'Invalid password check'; END IF;
+ tab:=CASE p_role WHEN 'consumer' THEN 'consumers' WHEN 'meter-reader' THEN 'meter_readers' ELSE 'admins' END;
+ fail_col:=CASE p_context WHEN 'staff-action' THEN 'staff_action_failed_attempts' ELSE 'failed_login_attempts' END;
+ lock_col:=CASE p_context WHEN 'staff-action' THEN 'staff_action_locked_until' ELSE 'locked_until' END;
+ EXECUTE format('SELECT to_jsonb(t) FROM public.%I t WHERE id=$1 FOR UPDATE',tab) INTO account USING p_account_id;
+ IF account IS NULL OR (p_role IN ('admin','super-admin') AND COALESCE(account->>'role','admin')<>p_role) THEN RETURN jsonb_build_object('status','invalid'); END IF;
+ IF COALESCE(account->>'status','active')<>'active' AND NOT(p_role='consumer' AND account->>'status' IN ('inactive','disconnected')) THEN
+   RETURN jsonb_build_object('status','inactive'); END IF;
+ lock_time:=(account->>lock_col)::timestamptz;
+ IF lock_time>clock_timestamp() THEN RETURN jsonb_build_object('status','locked','retry_after_seconds',GREATEST(1,CEIL(EXTRACT(EPOCH FROM lock_time-clock_timestamp())))); END IF;
+ IF lock_time IS NOT NULL THEN
+   EXECUTE format('UPDATE public.%I SET %I=0,%I=NULL WHERE id=$1',tab,fail_col,lock_col) USING p_account_id;
+ END IF;
+ k:='account:'||p_role||':'||p_account_id||':'||p_context;
+ INSERT INTO public.auth_request_limits(key,reset_at) VALUES(k,clock_timestamp()) ON CONFLICT DO NOTHING;
+ SELECT * INTO bucket FROM public.auth_request_limits WHERE key=k FOR UPDATE;
+ IF bucket.lease_token IS NOT NULL AND bucket.lease_expires_at>clock_timestamp() THEN
+   RETURN jsonb_build_object('status','busy','retry_after_seconds',2); END IF;
+ UPDATE public.auth_request_limits SET lease_token=p_lease_token,lease_expires_at=clock_timestamp()+interval '60 seconds',reset_at=clock_timestamp()+interval '1 day' WHERE key=k;
+ RETURN jsonb_build_object('status','reserved','password_hash',account->>'password');
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.finish_account_password_check(p_role TEXT,p_account_id INTEGER,p_context TEXT,p_lease_token TEXT,p_password_hash TEXT,p_matches BOOLEAN,p_max_attempts INTEGER,p_lockout_seconds INTEGER)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path=public AS $$
+DECLARE tab TEXT; fail_col TEXT; lock_col TEXT; account JSONB; bucket public.auth_request_limits%ROWTYPE;
+ k TEXT; attempts INTEGER; until_time TIMESTAMPTZ;
+BEGIN
+ IF p_role IS NULL OR p_role NOT IN ('admin','super-admin','consumer','meter-reader')
+    OR p_account_id IS NULL OR p_account_id<1 OR p_context IS NULL OR p_context NOT IN ('login','staff-action')
+    OR (p_context='staff-action' AND p_role<>'super-admin') OR p_max_attempts IS NULL OR p_max_attempts NOT BETWEEN 1 AND 10
+    OR p_lockout_seconds IS NULL OR p_lockout_seconds NOT BETWEEN 60 AND 3600 OR p_matches IS NULL THEN RAISE EXCEPTION 'Invalid password result'; END IF;
+ tab:=CASE p_role WHEN 'consumer' THEN 'consumers' WHEN 'meter-reader' THEN 'meter_readers' ELSE 'admins' END;
+ fail_col:=CASE p_context WHEN 'staff-action' THEN 'staff_action_failed_attempts' ELSE 'failed_login_attempts' END;
+ lock_col:=CASE p_context WHEN 'staff-action' THEN 'staff_action_locked_until' ELSE 'locked_until' END;
+ EXECUTE format('SELECT to_jsonb(t) FROM public.%I t WHERE id=$1 FOR UPDATE',tab) INTO account USING p_account_id;
+ k:='account:'||p_role||':'||p_account_id||':'||p_context;
+ SELECT * INTO bucket FROM public.auth_request_limits WHERE key=k FOR UPDATE;
+ IF NOT FOUND OR p_lease_token IS NULL OR bucket.lease_token IS DISTINCT FROM p_lease_token OR bucket.lease_expires_at<=clock_timestamp() THEN RETURN jsonb_build_object('status','stale'); END IF;
+ UPDATE public.auth_request_limits SET lease_token=NULL,lease_expires_at=NULL WHERE key=k;
+ IF account IS NULL OR account->>'password' IS DISTINCT FROM p_password_hash
+    OR (p_role IN ('admin','super-admin') AND COALESCE(account->>'role','admin')<>p_role) THEN RETURN jsonb_build_object('status','stale'); END IF;
+ IF COALESCE(account->>'status','active')<>'active' AND NOT(p_role='consumer' AND account->>'status' IN ('inactive','disconnected')) THEN RETURN jsonb_build_object('status','inactive'); END IF;
+ until_time:=(account->>lock_col)::timestamptz;
+ IF until_time>clock_timestamp() THEN RETURN jsonb_build_object('status','locked','retry_after_seconds',GREATEST(1,CEIL(EXTRACT(EPOCH FROM until_time-clock_timestamp())))); END IF;
+ attempts:=CASE WHEN p_matches THEN 0 ELSE COALESCE((account->>fail_col)::integer,0)+1 END;
+ until_time:=CASE WHEN attempts>=p_max_attempts THEN clock_timestamp()+p_lockout_seconds*interval '1 second' ELSE NULL END;
+ EXECUTE format('UPDATE public.%I SET %I=$1,%I=$2,updated_at=clock_timestamp() WHERE id=$3',tab,fail_col,lock_col) USING attempts,until_time,p_account_id;
+ IF p_matches THEN RETURN jsonb_build_object('status','verified','account',account); END IF;
+ RETURN jsonb_build_object('status',CASE WHEN until_time IS NULL THEN 'incorrect' ELSE 'locked' END,
+   'failed_attempts',attempts,'remaining_attempts',GREATEST(0,p_max_attempts-attempts),'retry_after_seconds',CASE WHEN until_time IS NULL THEN 0 ELSE p_lockout_seconds END);
+END;
+$$;
+REVOKE ALL ON FUNCTION public.reserve_auth_request(TEXT,INTEGER,INTEGER) FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON FUNCTION public.begin_account_password_check(TEXT,INTEGER,TEXT,TEXT) FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON FUNCTION public.finish_account_password_check(TEXT,INTEGER,TEXT,TEXT,TEXT,BOOLEAN,INTEGER,INTEGER) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.reserve_auth_request(TEXT,INTEGER,INTEGER) TO service_role;
+GRANT EXECUTE ON FUNCTION public.begin_account_password_check(TEXT,INTEGER,TEXT,TEXT) TO service_role;
+GRANT EXECUTE ON FUNCTION public.finish_account_password_check(TEXT,INTEGER,TEXT,TEXT,TEXT,BOOLEAN,INTEGER,INTEGER) TO service_role;
+-- END LOGIN HARDENING

@@ -55,7 +55,7 @@ function formatReset(seconds) {
 
 function Section({ title, bucket }) {
   if (!bucket) return null;
-  const countLabel = title.startsWith("Auth") ? "failed attempts" : "hits";
+  const countLabel = title.startsWith("Auth") ? "requests" : "hits";
   return (
     <div style={card}>
       <h2 style={{ margin: "0 0 4px", fontSize: 18 }}>{title}</h2>

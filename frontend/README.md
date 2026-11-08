@@ -1,90 +1,177 @@
 # WaterWise Frontend
 
-React 19 + Vite 8 frontend for the WaterWise water utility management system.
+The main WaterWise client is a React 19 application built with Vite 8. It serves Residents, Meter Readers, Admins, and Super Admins and can be installed as a Progressive Web App.
 
-## Setup
+## Stack
 
-```bash
-npm install
-```
+- React 19 and React DOM
+- React Router 7
+- Vite 8
+- Tailwind CSS 4
+- Recharts
+- Axios
+- `vite-plugin-pwa` with a custom service worker
 
-## Development
-
-```bash
-npm run dev
-```
-
-Frontend runs on `http://localhost:5173` by default. Vite proxies `/api` to the backend at `http://127.0.0.1:5000`.
-
-To use a custom backend address:
+## Install and run
 
 ```powershell
-$env:WATERWISE_BACKEND_ORIGIN="http://192.168.1.100:5000"
+cd frontend
+npm install
+$env:WATERWISE_BACKEND_ORIGIN="http://127.0.0.1:5000"
 npm run dev
 ```
 
-## Production
+Open `http://localhost:5173`.
 
-Set the server-side `WATERWISE_BACKEND_ORIGIN` environment variable in the
-Vercel project to the backend origin (without a trailing `/api`). Vercel uses
-it for the same-origin `/api/*` proxy; do not prefix this variable with
-`VITE_`, because its value must not be embedded in the browser bundle.
+`WATERWISE_BACKEND_ORIGIN` is read by `vite.config.js`. In local development, requests to `/api` are proxied to that backend. If it is omitted, the local default is `http://127.0.0.1:5000`.
 
-```bash
-npm run build
-npm run lint
-```
+The browser-side API client always uses `/api`; it does not embed the backend deployment URL in the JavaScript bundle.
 
-## Project Structure
+## Scripts
 
-```text
-frontend/
-├── public/             # Static assets
-├── src/
-│   ├── components/     # Reusable UI components
-│   ├── pages/          # Route-level page components
-│   ├── services/       # API clients, caching, push notifications
-│   └── utils/          # Device fingerprint, helpers
-├── vite.config.js
-├── vercel.json
-└── package.json
-```
-
-## Recent Changes
-
-### Security Fixes
-
-- **Push subscription validation** — `pushNotifications.js` validates subscription data before sending to backend. Only recognized push service endpoints are accepted.
-- **Notification deletion guard** — `AppLayout.jsx` checks `isRead` status before allowing notification selection or deletion. Unread notifications cannot be selected or deleted.
-
-### Bug Fixes
-
-- **Null guard on ConsumerHome name split** — `ConsumerHome.jsx` falls back to "Resident" if `account.name` is null or undefined, preventing a crash.
-- **Toast hook inconsistency** — `AdminSettingsPage.jsx` uses `const toast = useToast()` instead of `const { toast } = useToast()`.
-- **Missing isOpen prop on OTP modal** — `ConsumerManagementPage.jsx` password-change OTP modal uses `isOpen={Boolean(condition)}` with optional chaining for the description.
-- **Offline sync blocks on first failure** — `offlineMeterReadings.js` continues syncing remaining records even when server rejects one. Warning toast shows `result.remaining > 0` count.
-- **Unhandled JSON.parse in apiClient** — `apiClient.js` catches invalid JSON in `options.body` instead of throwing an unhandled error.
-- **Hardcoded rate** — `RecordConsumptionPage.jsx` now fetches rate from `system_settings` API on mount. Falls back to 15 on failure.
-- **Push toggle page reload** — Push subscription endpoints excluded from SSE change stream triggering. Toggle no longer causes page remount.
-
-### UX Improvements
-
-- **Push notification toggle** — Instant CSS animation on toggle. API call runs in background. No toast on success; error toast only on failure.
-- **Push notification prompt** — Shortened description: "Get bill reminders and service alerts even when the app is closed."
-
-### Relevant Files
-
-| File | Changes |
+| Command | Purpose |
 | --- | --- |
-| `pages/ConsumerHome.jsx` | Null guard on name split |
-| `pages/AdminSettingsPage.jsx` | Fixed toast hook |
-| `pages/ConsumerManagementPage.jsx` | Fixed OTP modal isOpen prop |
-| `pages/ConsumerProfile.jsx` | Push toggle instant animation |
-| `pages/RecordConsumptionPage.jsx` | Dynamic rate fetch, sync warning toast |
-| `services/apiClient.js` | Safe JSON.parse in apiRequest |
-| `services/offlineMeterReadings.js` | Sync continues on server rejection |
-| `components/AppLayout.jsx` | Notification read-status guard, shortened push prompt |
+| `npm run dev` | Start the Vite development server |
+| `npm run build` | Create the production bundle in `dist/` |
+| `npm run lint` | Run ESLint |
+| `npm run preview` | Preview the production bundle locally |
 
-## Expanding the ESLint configuration
+## Production deployment
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+Deploy this directory to Vercel and set:
+
+```env
+WATERWISE_BACKEND_ORIGIN=https://your-backend.example.com
+```
+
+`vercel.json` rewrites `/api/*` to the backend and all remaining routes to `index.html`. This preserves React Router navigation and keeps authentication traffic on the frontend origin.
+
+Do not use `VITE_API_URL` for this application. That variable belongs only to the optional `frontend2` monitor.
+
+## Authentication and session behavior
+
+- Authentication is cookie-only through `HttpOnly` `waterwise_session` and `waterwise_refresh` cookies.
+- The frontend never stores a JWT in `localStorage` or `sessionStorage` and never attaches an `Authorization: Bearer` header.
+- Only the minimal account identity needed to restore the interface is stored locally; the backend remains the authority for the session.
+- Every API request includes `X-Device-Fingerprint` for the enrolled-device check.
+- Silent refresh runs on application startup, every five minutes, when the page becomes visible, and once after an eligible `401` response.
+- A rejected refresh, password change, account deactivation, inactivity expiry, or device mismatch clears local state and returns the user to login.
+- Network/server failures do not automatically erase a valid local session.
+
+Default absolute windows are 90 days for Residents, 7 days for Meter Readers, 1 hour for Admins, and 30 minutes for Super Admins. See [SESSION_PERSISTENCE.md](SESSION_PERSISTENCE.md) for exact cookies, timeouts, refresh behavior, and verification checks.
+
+## Roles and major pages
+
+### Resident
+
+- Home dashboard and announcements
+- Bills and payment history
+- Monthly/yearly consumption analytics
+- Notification viewing, mark-as-read, mark-all-read, and deletion
+- Push-notification settings
+- Profile, password change, and email change
+
+### Meter Reader
+
+- Resident selection and reading entry
+- Recorded-consumption receipt, download, and print
+- Offline reading queue and later synchronization
+- Meter incident reporting
+- Profile, password change, and email change
+
+### Admin and Super Admin
+
+- Consumption and billing dashboards
+- Resident, reading, payment, announcement, event, incident, and report management
+- AI-supported predictions and recommendations
+- Staff and system-setting management for authorized Super Admin actions
+
+Routes are role-guarded in `App.jsx`. Page modules are lazy-loaded through `src/routeModules.js` to reduce the initial bundle.
+
+## PWA installation
+
+`vite-plugin-pwa` generates the manifest and injects the precache list into `src/sw.js`.
+
+- `PWAInstallPrompt` and `PWAInstallButton` capture the browser's `beforeinstallprompt` event.
+- Clicking **Install app** requests the browser's native installation dialog; the website cannot silently install itself.
+- Installation availability depends on the browser, platform, HTTPS/installability checks, and whether the app is already installed.
+- If no native prompt is available, the user must use the browser's own **Install app** or **Add to Home Screen** command.
+
+## Service worker and offline behavior
+
+`src/sw.js`:
+
+- Precaches the application shell and generated static assets.
+- Uses network-first behavior for same-origin page/static GET requests and falls back to cache when offline.
+- Returns the cached `index.html` for offline SPA navigation.
+- Never intercepts or caches `/api/*` requests.
+- Displays web-push notifications and routes notification clicks back to the Resident portal.
+
+Offline app-shell access does not mean every server function works offline. Reads and writes that require the API need connectivity.
+
+Meter readings are the supported offline data-entry workflow. Pending readings are stored locally by `src/services/offlineMeterReadings.js` and synchronized after connectivity returns. The queued record retains its captured reading data; the backend remains responsible for validating the submitted billing period.
+
+## Push notifications
+
+Residents can enable push notifications from the Home prompt or Profile → Account settings.
+
+1. The browser must support service workers, Push API, and Notifications.
+2. The user must grant notification permission.
+3. The backend must have valid VAPID configuration.
+4. The active browser subscription is registered through `/api/notifications/push/subscriptions`.
+
+If permission is blocked, it must be restored in the browser/site settings. The application cannot override a browser denial.
+
+## API and cache behavior
+
+`src/services/apiClient.js` provides the shared Axios client:
+
+- Same-origin `/api` base URL and credentials included.
+- Device fingerprint on authenticated requests.
+- One shared in-flight refresh operation.
+- Per-session GET deduplication and cache reads.
+- Cache invalidation after mutations and server-sent data-change events.
+- Rate-limit handling through `Retry-After` and the global rate-limit toast.
+
+Cached responses are scoped to the signed-in account/session generation so one user's data cannot be reused after account switching.
+
+## Important files
+
+| File | Purpose |
+| --- | --- |
+| `src/App.jsx` | Router, role guards, session startup, and data refresh coordination |
+| `src/routeModules.js` | Lazy imports for route-level pages |
+| `src/services/apiClient.js` | API, cookies, fingerprint, refresh, and cache integration |
+| `src/services/authToken.js` | Minimal local account/session state; no bearer token |
+| `src/services/sessionRefresh.js` | Scheduled and visibility-based refresh |
+| `src/services/offlineMeterReadings.js` | Meter Reader offline queue |
+| `src/services/pushNotifications.js` | Browser push subscription management |
+| `src/services/pwaInstall.js` | Native install-prompt capture |
+| `src/sw.js` | Offline shell and push service worker |
+| `SESSION_PERSISTENCE.md` | Detailed role-by-role session documentation |
+| `vite.config.js` | Vite proxy, Tailwind, and PWA configuration |
+| `vercel.json` | Production API and SPA rewrites |
+
+## Build verification
+
+```powershell
+npm run lint
+npm run build
+```
+
+For session or PWA changes, also verify:
+
+- Login and refresh for each role.
+- Reopening the browser/PWA within and after the role's absolute window.
+- Device mismatch and logout behavior.
+- Install prompt on supported desktop and mobile browsers.
+- Offline navigation and Meter Reader queue synchronization.
+- Push permission, subscription, notification display, and click navigation.
+
+## Security notes
+
+- Never put Supabase, Brevo, Redis, JWT, or VAPID private secrets in a `VITE_*` variable.
+- Do not restore bearer-token storage in browser-readable storage.
+- Do not remove the fingerprint header from the shared API client.
+- Do not cache authenticated API responses in the service worker.
+- Keep role guards for user experience, but rely on the backend as the final authorization boundary.

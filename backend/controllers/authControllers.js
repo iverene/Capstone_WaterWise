@@ -1,15 +1,14 @@
-import bcrypt from "bcryptjs";
+import { sealPasswordResetChallenge, openPasswordResetChallenge, waitForPublicResetResponse } from "../models/passwordResetChallengeModels.js";
+import { checkAccountPassword } from "../models/loginProtectionModels.js";
+import { registerOtpChallenge, verifyOtpChallenge } from "../models/otpChallengeModels.js";
 import jwt from "jsonwebtoken";
-import { createHash, createHmac, randomInt, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomInt, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   getAccessTokenDuration,
   getDeviceSessionGraceMs,
   getDeviceSessionLifetimeMs,
   getJwtSecret,
-  getLoginLockoutMinutes,
-  getLoginMaxAttempts,
   getOtpExpiry,
-  getOtpMaxAttempts,
   getOtpResendCooldownSeconds,
   getRefreshTokenDuration,
   isAdminLoginOtpDisabled,
@@ -22,6 +21,7 @@ import {
   authenticateAccount,
   changePasswordWithCurrent,
   findPasswordResetAccount,
+  normalizePasswordResetEmail,
   getPasswordResetAccountById,
   getPasswordHash,
   reservePasswordResetOtpRequest,
@@ -80,13 +80,8 @@ const STAFF_ACTION_OTP_AUDIENCE = "waterwise-staff-action-otp";
 const STAFF_ACTION_AUDIENCE = "waterwise-staff-action";
 const CONSUMER_PASSWORD_OTP_AUDIENCE = "waterwise-consumer-password-otp";
 const CONSUMER_PASSWORD_AUDIENCE = "waterwise-consumer-password-change";
-const adminOtpAttempts = new Map();
-const emailChangeOtpAttempts = new Map();
-const staffActionAttempts = new Map();
 const staffActionAuthorizations = new Map();
-const consumerPasswordOtpAttempts = new Map();
 const consumerPasswordAuthorizations = new Map();
-const passwordResetOtpAttempts = new Map();
 
 const canAccessAccount = (account, role) => Boolean(
   account && (
@@ -263,6 +258,7 @@ export async function requestStaffActionOtp(req, res) {
     }
     const otp = String(randomInt(0, 1_000_000)).padStart(6, "0");
     const challengeToken = jwt.sign({ role: "super-admin", action, targetId: parsedTargetId, otpHash: otpFingerprint(otp), passwordFingerprint: passwordFingerprint(account.password), emailFingerprint: passwordFingerprint(account.email.toLowerCase()) }, getJwtSecret(), { subject: String(account.id), issuer: JWT_ISSUER, audience: STAFF_ACTION_OTP_AUDIENCE, expiresIn: getOtpExpiry(), jwtid: createHash("sha256").update(`staff:${account.id}:${Date.now()}:${otp}`).digest("hex") });
+    await registerOtpChallenge(challengeToken, STAFF_ACTION_OTP_AUDIENCE);
     await sendStaffActionOtp({ email: account.email, otp, username: account.username, actionLabel: STAFF_ACTIONS[action] });
     return res.status(200).json({ success: true, challengeToken, maskedEmail: account.email.replace(/^(.{1,2}).*(@.*)$/, "$1***$2"), message: "A verification code was sent to the Super Admin email.", cooldownSeconds: getOtpResendCooldownSeconds() });
   } catch (error) {
@@ -272,9 +268,6 @@ export async function requestStaffActionOtp(req, res) {
 
 export async function verifyStaffActionOtp(req, res) {
   try {
-    for (const [challengeId, state] of staffActionAttempts) {
-      if (state.expiresAt <= Date.now()) staffActionAttempts.delete(challengeId);
-    }
     for (const [authId, state] of staffActionAuthorizations) {
       if (state.expiresAt <= Date.now()) staffActionAuthorizations.delete(authId);
     }
@@ -282,15 +275,14 @@ export async function verifyStaffActionOtp(req, res) {
     if (!challengeToken || !/^\d{6}$/.test(String(otp ?? ""))) return res.status(400).json({ success: false, message: "Enter the 6-digit verification code." });
     const challenge = jwt.verify(challengeToken, getJwtSecret(), { issuer: JWT_ISSUER, audience: STAFF_ACTION_OTP_AUDIENCE });
     if (challenge.sub !== String(req.user.id) || req.user.role !== "super-admin" || !STAFF_ACTIONS[challenge.action] || !challenge.jti) throw new jwt.JsonWebTokenError("Invalid staff action challenge.");
-    const state = staffActionAttempts.get(challenge.jti) ?? { attempts: 0, expiresAt: challenge.exp * 1000 };
-    if (state.used || state.attempts >= getOtpMaxAttempts()) return res.status(429).json({ success: false, message: "This code can no longer be used. Request a new code." });
+    await verifyOtpChallenge(challengeToken, challenge, otpFingerprint(otp));
     const account = await getPasswordResetAccountById(req.user.id, "super-admin");
     const validAccount = account?.status === "active" && valuesMatch(passwordFingerprint(account.password), challenge.passwordFingerprint ?? "") && valuesMatch(passwordFingerprint(account.email.toLowerCase()), challenge.emailFingerprint ?? "");
-    if (!validAccount || !valuesMatch(otpFingerprint(otp), challenge.otpHash ?? "")) {
-      state.attempts += 1; staffActionAttempts.set(challenge.jti, state);
-      return res.status(state.attempts >= getOtpMaxAttempts() ? 429 : 400).json({ success: false, message: state.attempts >= getOtpMaxAttempts() ? "Too many incorrect codes. Request a new code." : `Incorrect verification code. ${getOtpMaxAttempts() - state.attempts} attempts remaining.` });
+    if (!validAccount) {
+      const error = new Error("Your account credentials changed or are unavailable. Request a new verification code.");
+      error.statusCode = 400;
+      throw error;
     }
-    staffActionAttempts.set(challenge.jti, { ...state, used: true });
     const isReusablePermission = REUSABLE_STAFF_ACTIONS.has(challenge.action);
     const authorizationToken = jwt.sign({ role: "super-admin", action: challenge.action, targetId: challenge.targetId ?? null, passwordFingerprint: challenge.passwordFingerprint, emailFingerprint: challenge.emailFingerprint }, getJwtSecret(), { subject: String(account.id), issuer: JWT_ISSUER, audience: STAFF_ACTION_AUDIENCE, expiresIn: isReusablePermission ? "15m" : "5m", jwtid: createHash("sha256").update(`authorized:${challenge.jti}`).digest("hex") });
     return res.status(200).json({ success: true, authorizationToken, authorizationExpiresAt: Date.now() + (isReusablePermission ? 15 : 5) * 60 * 1000 });
@@ -312,52 +304,19 @@ export async function verifyStaffActionPassword(req, res) {
     if (needsTarget && (!Number.isInteger(parsedTargetId) || parsedTargetId < 1)) return res.status(400).json({ success: false, message: "A valid staff account is required." });
     if (typeof password !== "string" || !password) return res.status(400).json({ success: false, message: "Enter your Super Admin password.", field: "password" });
 
-    const { data: account, error: accountError } = await supabase
-      .from("admins")
-      .select("id, username, email, password, status, staff_action_failed_attempts, staff_action_locked_until")
-      .eq("id", req.user.id)
-      .maybeSingle();
-    if (accountError) return res.status(500).json({ success: false, message: "Unable to verify the password." });
-    if (!account || account.status !== "active") return res.status(403).json({ success: false, message: "The Super Admin account is not active." });
-
-    const maxAttempts = getLoginMaxAttempts();
-    const lockoutMinutes = getLoginLockoutMinutes();
-    if (account.staff_action_locked_until && new Date(account.staff_action_locked_until).getTime() > Date.now()) {
-      const retryAfterSeconds = Math.max(1, Math.ceil((new Date(account.staff_action_locked_until).getTime() - Date.now()) / 1000));
-      res.set("Retry-After", String(retryAfterSeconds));
-      return res.status(429).json({ success: false, message: `Too many incorrect attempts. Try again in ${Math.ceil(retryAfterSeconds / 60)} minute(s).`, retryAfterSeconds });
-    }
-
-    const passwordMatches = await bcrypt.compare(password, String(account.password ?? ""));
-    if (!passwordMatches) {
-      const previousLockExpired = account.staff_action_locked_until && new Date(account.staff_action_locked_until).getTime() <= Date.now();
-      const attempts = previousLockExpired ? 1 : Number(account.staff_action_failed_attempts ?? 0) + 1;
-      const lockedUntil = attempts >= maxAttempts ? new Date(Date.now() + lockoutMinutes * 60 * 1000).toISOString() : null;
-      await supabase
-        .from("admins")
-        .update({ staff_action_failed_attempts: attempts, staff_action_locked_until: lockedUntil, updated_at: new Date().toISOString() })
-        .eq("id", account.id);
-      if (lockedUntil) {
-        const retryAfterSeconds = lockoutMinutes * 60;
-        res.set("Retry-After", String(retryAfterSeconds));
-        return res.status(429).json({ success: false, message: `Too many incorrect attempts. Try again in ${lockoutMinutes} minute(s).`, retryAfterSeconds });
-      }
-      return res.status(401).json({ success: false, message: "Incorrect password.", field: "password", failedAttempts: attempts, remainingAttempts: Math.max(0, maxAttempts - attempts) });
-    }
-
-    if (account.staff_action_failed_attempts || account.staff_action_locked_until) {
-      await supabase
-        .from("admins")
-        .update({ staff_action_failed_attempts: 0, staff_action_locked_until: null, updated_at: new Date().toISOString() })
-        .eq("id", account.id);
-    }
+    const checked = await checkAccountPassword(req.user.id, req.user.role, password, "staff-action");
+    if (!checked.matched) return res.status(401).json({ success: false,
+      message: "Incorrect password.", field: "password", failedAttempts: checked.failedAttempts,
+      remainingAttempts: checked.remainingAttempts });
+    const account = checked.account;
 
     // Same single-use 5-minute action-bound token as the OTP flow, so the
     // authorizeStaffAction middleware needs no changes.
     const authorizationToken = jwt.sign({ role: "super-admin", action, targetId: parsedTargetId, passwordFingerprint: passwordFingerprint(account.password), emailFingerprint: passwordFingerprint(account.email.toLowerCase()) }, getJwtSecret(), { subject: String(account.id), issuer: JWT_ISSUER, audience: STAFF_ACTION_AUDIENCE, expiresIn: "5m", jwtid: createHash("sha256").update(`authorized-password:${account.id}:${action}:${parsedTargetId ?? "new"}:${Date.now()}`).digest("hex") });
     return res.status(200).json({ success: true, authorizationToken, authorizationExpiresAt: Date.now() + 5 * 60 * 1000 });
   } catch (error) {
-    return res.status(error.statusCode ?? 500).json({ success: false, message: error.message || "Unable to verify the password." });
+    if (error.retryAfterSeconds > 0) res.set("Retry-After", String(error.retryAfterSeconds));
+    return res.status(error.statusCode ?? 500).json({ success: false, retryAfterSeconds: error.retryAfterSeconds, failedAttempts: error.failedAttempts, remainingAttempts: error.remainingAttempts, message: error.message || "Unable to verify the password." });
   }
 }
 
@@ -410,6 +369,7 @@ export async function requestConsumerPasswordChangeOtp(req, res) {
       getJwtSecret(),
       { subject: String(account.id), issuer: JWT_ISSUER, audience: CONSUMER_PASSWORD_OTP_AUDIENCE, expiresIn: getOtpExpiry(), jwtid: createHash("sha256").update(`consumer-password:${account.id}:${consumerId}:${Date.now()}:${otp}`).digest("hex") },
     );
+    await registerOtpChallenge(challengeToken, CONSUMER_PASSWORD_OTP_AUDIENCE);
     await sendConsumerPasswordChangeOtp({ email: account.email, otp, username: account.username, consumerName: [consumer.first_name, consumer.middle_name, consumer.last_name].map((part) => String(part ?? "").trim()).filter(Boolean).join(" ") || consumer.full_name || consumer.username });
     return res.status(200).json({ success: true, challengeToken, maskedEmail: account.email.replace(/^(.{1,2}).*(@.*)$/, "$1***$2"), message: "A verification code was sent to your administrator email.", cooldownSeconds: getOtpResendCooldownSeconds() });
   } catch (error) {
@@ -419,9 +379,6 @@ export async function requestConsumerPasswordChangeOtp(req, res) {
 
 export async function verifyConsumerPasswordChangeOtp(req, res) {
   try {
-    for (const [challengeId, state] of consumerPasswordOtpAttempts) {
-      if (state.expiresAt <= Date.now()) consumerPasswordOtpAttempts.delete(challengeId);
-    }
     for (const [authId, state] of consumerPasswordAuthorizations) {
       if (state.expiresAt <= Date.now()) consumerPasswordAuthorizations.delete(authId);
     }
@@ -429,16 +386,14 @@ export async function verifyConsumerPasswordChangeOtp(req, res) {
     if (!challengeToken || !/^\d{6}$/.test(String(otp ?? ""))) return res.status(400).json({ success: false, message: "Enter the 6-digit verification code." });
     const challenge = jwt.verify(challengeToken, getJwtSecret(), { issuer: JWT_ISSUER, audience: CONSUMER_PASSWORD_OTP_AUDIENCE });
     if (challenge.sub !== String(req.user.id) || challenge.role !== req.user.role || !["admin", "super-admin"].includes(req.user.role) || !challenge.jti) throw new jwt.JsonWebTokenError("Invalid resident password challenge.");
-    const state = consumerPasswordOtpAttempts.get(challenge.jti) ?? { attempts: 0, expiresAt: challenge.exp * 1000 };
-    if (state.used || state.attempts >= getOtpMaxAttempts()) return res.status(429).json({ success: false, message: "This code can no longer be used. Request a new code." });
+    await verifyOtpChallenge(challengeToken, challenge, otpFingerprint(otp));
     const account = await getPasswordResetAccountById(req.user.id, req.user.role);
     const validAccount = account?.status === "active" && valuesMatch(passwordFingerprint(account.password), challenge.passwordFingerprint ?? "") && valuesMatch(passwordFingerprint(account.email.toLowerCase()), challenge.emailFingerprint ?? "");
-    if (!validAccount || !valuesMatch(otpFingerprint(otp), challenge.otpHash ?? "")) {
-      state.attempts += 1; consumerPasswordOtpAttempts.set(challenge.jti, state);
-      const remaining = getOtpMaxAttempts() - state.attempts;
-      return res.status(remaining > 0 ? 400 : 429).json({ success: false, message: remaining > 0 ? `Incorrect verification code. ${remaining} attempt${remaining === 1 ? "" : "s"} remaining.` : "Too many incorrect codes. Request a new code." });
+    if (!validAccount) {
+      const error = new Error("Your account credentials changed or are unavailable. Request a new verification code.");
+      error.statusCode = 400;
+      throw error;
     }
-    consumerPasswordOtpAttempts.set(challenge.jti, { ...state, used: true });
     const authorizationToken = jwt.sign(
       { role: req.user.role, consumerId: challenge.consumerId, passwordFingerprint: challenge.passwordFingerprint, emailFingerprint: challenge.emailFingerprint },
       getJwtSecret(),
@@ -465,46 +420,11 @@ export async function verifyConsumerPasswordChangePassword(req, res) {
       return res.status(400).json({ success: false, message: "Enter your administrator password.", field: "password" });
     }
 
-    const { data: account, error: accountError } = await supabase
-      .from("admins")
-      .select("id, username, email, password, status, role, failed_login_attempts, locked_until")
-      .eq("id", req.user.id)
-      .maybeSingle();
-    if (accountError) return res.status(500).json({ success: false, message: "Unable to verify the administrator password." });
-    if (!account || account.status !== "active" || (account.role === "super-admin" ? "super-admin" : "admin") !== req.user.role) {
-      return res.status(403).json({ success: false, message: "Your administrator account is not active." });
-    }
-
-    const maxAttempts = getLoginMaxAttempts();
-    const lockoutMinutes = getLoginLockoutMinutes();
-    if (account.locked_until && new Date(account.locked_until).getTime() > Date.now()) {
-      const retryAfterSeconds = Math.max(1, Math.ceil((new Date(account.locked_until).getTime() - Date.now()) / 1000));
-      res.set("Retry-After", String(retryAfterSeconds));
-      return res.status(429).json({ success: false, message: `Too many incorrect attempts. Try again in ${Math.ceil(retryAfterSeconds / 60)} minute(s).`, retryAfterSeconds });
-    }
-
-    if (!(await bcrypt.compare(password, String(account.password ?? "")))) {
-      const previousLockExpired = account.locked_until && new Date(account.locked_until).getTime() <= Date.now();
-      const attempts = previousLockExpired ? 1 : Number(account.failed_login_attempts ?? 0) + 1;
-      const lockedUntil = attempts >= maxAttempts ? new Date(Date.now() + lockoutMinutes * 60 * 1000).toISOString() : null;
-      await supabase
-        .from("admins")
-        .update({ failed_login_attempts: attempts, locked_until: lockedUntil, updated_at: new Date().toISOString() })
-        .eq("id", account.id);
-      if (lockedUntil) {
-        const retryAfterSeconds = lockoutMinutes * 60;
-        res.set("Retry-After", String(retryAfterSeconds));
-        return res.status(429).json({ success: false, message: `Too many incorrect attempts. Try again in ${lockoutMinutes} minute(s).`, retryAfterSeconds });
-      }
-      return res.status(401).json({ success: false, message: "Incorrect password.", field: "password", remainingAttempts: Math.max(0, maxAttempts - attempts) });
-    }
-
-    if (account.failed_login_attempts || account.locked_until) {
-      await supabase
-        .from("admins")
-        .update({ failed_login_attempts: 0, locked_until: null, updated_at: new Date().toISOString() })
-        .eq("id", account.id);
-    }
+    const checked = await checkAccountPassword(req.user.id, req.user.role, password, "login");
+    if (!checked.matched) return res.status(401).json({ success: false,
+      message: "Incorrect password.", field: "password", failedAttempts: checked.failedAttempts,
+      remainingAttempts: checked.remainingAttempts });
+    const account = checked.account;
 
     const authorizationToken = jwt.sign(
       {
@@ -524,7 +444,8 @@ export async function verifyConsumerPasswordChangePassword(req, res) {
     );
     return res.status(200).json({ success: true, authorizationToken, authorizationExpiresAt: Date.now() + 5 * 60 * 1000 });
   } catch (error) {
-    return res.status(error.statusCode ?? 500).json({ success: false, message: error.message || "Unable to verify the administrator password." });
+    if (error.retryAfterSeconds > 0) res.set("Retry-After", String(error.retryAfterSeconds));
+    return res.status(error.statusCode ?? 500).json({ success: false, retryAfterSeconds: error.retryAfterSeconds, failedAttempts: error.failedAttempts, remainingAttempts: error.remainingAttempts, message: error.message || "Unable to verify the administrator password." });
   }
 }
 
@@ -613,6 +534,7 @@ export async function login(req, res) {
           jwtid: createHash("sha256").update(`${user.id}:${Date.now()}:${otp}`).digest("hex"),
         },
       );
+      await registerOtpChallenge(challengeToken, ADMIN_LOGIN_OTP_AUDIENCE);
       await sendAdminLoginOtp({ email: user.email, otp, username: user.username });
       return res.status(200).json({
         success: true,
@@ -837,9 +759,6 @@ export async function removeOtherAdminTrustedDevices(req, res) {
 
 export async function verifyAdminLoginOtp(req, res) {
   try {
-    for (const [challengeId, state] of adminOtpAttempts) {
-      if (state.expiresAt <= Date.now()) adminOtpAttempts.delete(challengeId);
-    }
     const { challengeToken, otp } = req.body ?? {};
     if (!challengeToken || !/^\d{6}$/.test(String(otp ?? ""))) {
       const error = new Error("Enter the 6-digit verification code.");
@@ -854,32 +773,14 @@ export async function verifyAdminLoginOtp(req, res) {
     });
     if (!["admin", "super-admin"].includes(challenge.role) || !challenge.jti) throw new jwt.JsonWebTokenError("Invalid admin challenge.");
 
-    const attemptState = adminOtpAttempts.get(challenge.jti) ?? { attempts: 0, expiresAt: challenge.exp * 1000 };
-    if (attemptState.used) {
-      const error = new Error("This verification code has already been used. Sign in again to request a new code.");
+    await verifyOtpChallenge(challengeToken, challenge, otpFingerprint(otp));
+    const account = await getPasswordResetAccountById(challenge.sub, challenge.role);
+    const validAccount = account?.status === "active" && valuesMatch(passwordFingerprint(account.password), challenge.passwordFingerprint ?? "");
+    if (!validAccount) {
+      const error = new Error("Your account credentials changed or are unavailable. Request a new verification code.");
       error.statusCode = 400;
       throw error;
     }
-    if (attemptState.attempts >= getOtpMaxAttempts()) {
-      const error = new Error("Too many incorrect codes. Sign in again to request a new code.");
-      error.statusCode = 429;
-      throw error;
-    }
-
-    const account = await getPasswordResetAccountById(challenge.sub, challenge.role);
-    const otpMatches = valuesMatch(otpFingerprint(otp), challenge.otpHash ?? "");
-    const accountMatches = account?.status === "active" && valuesMatch(passwordFingerprint(account.password), challenge.passwordFingerprint ?? "");
-    if (!otpMatches || !accountMatches) {
-      attemptState.attempts += 1;
-      adminOtpAttempts.set(challenge.jti, attemptState);
-      const remaining = getOtpMaxAttempts() - attemptState.attempts;
-      const error = new Error(remaining > 0 ? `Incorrect verification code. ${remaining} attempt${remaining === 1 ? "" : "s"} remaining.` : "Too many incorrect codes. Sign in again to request a new code.");
-      error.statusCode = remaining > 0 ? 400 : 429;
-      error.field = "otp";
-      throw error;
-    }
-
-    adminOtpAttempts.set(challenge.jti, { ...attemptState, used: true });
     const user = { id: account.id, username: account.username, email: account.email, name: account.username, role: account.role, status: account.status };
     const trustedDevice = await createTrustedDevice({
       adminId: account.id,
@@ -978,7 +879,7 @@ export async function resendAdminLoginOtp(req, res) {
       },
     );
 
-    adminOtpAttempts.set(challenge.jti, { used: true, expiresAt: Math.max(Date.now() + 60_000, Number(challenge.exp ?? 0) * 1000) });
+    await registerOtpChallenge(nextChallengeToken, ADMIN_LOGIN_OTP_AUDIENCE);
     await sendAdminLoginOtp({ email: account.email, otp, username: account.username });
     return res.status(200).json({
       success: true,
@@ -1026,6 +927,7 @@ export async function requestConsumerEmailChangeOtp(req, res) {
         expiresIn: getOtpExpiry(), jwtid: createHash("sha256").update(`email:${account.id}:${Date.now()}:${otp}`).digest("hex"),
       },
     );
+    await registerOtpChallenge(challengeToken, EMAIL_CHANGE_OTP_AUDIENCE);
     await sendConsumerEmailChangeOtp({ email: account.email, otp, username: account.username });
     return res.status(200).json({
       success: true,
@@ -1041,28 +943,20 @@ export async function requestConsumerEmailChangeOtp(req, res) {
 
 export async function verifyConsumerEmailChangeOtp(req, res) {
   try {
-    for (const [challengeId, state] of emailChangeOtpAttempts) {
-      if (state.expiresAt <= Date.now()) emailChangeOtpAttempts.delete(challengeId);
-    }
     const { challengeToken, otp } = req.body ?? {};
     if (!challengeToken || !/^\d{6}$/.test(String(otp ?? ""))) {
       const error = new Error("Enter the 6-digit verification code."); error.statusCode = 400; throw error;
     }
     const challenge = jwt.verify(challengeToken, getJwtSecret(), { issuer: JWT_ISSUER, audience: EMAIL_CHANGE_OTP_AUDIENCE });
     if (challenge.sub !== String(req.user.id) || challenge.role !== req.user.role || !challenge.jti) throw new jwt.JsonWebTokenError("Invalid email challenge.");
-    const state = emailChangeOtpAttempts.get(challenge.jti) ?? { attempts: 0, expiresAt: challenge.exp * 1000 };
-    if (state.used || state.attempts >= getOtpMaxAttempts()) {
-      const error = new Error("This code can no longer be used. Request a new code."); error.statusCode = 429; throw error;
-    }
+    await verifyOtpChallenge(challengeToken, challenge, otpFingerprint(otp));
     const account = await getPasswordResetAccountById(req.user.id, req.user.role);
     const validAccount = canAccessAccount(account, req.user.role) && valuesMatch(passwordFingerprint(account.password), challenge.passwordFingerprint ?? "") && valuesMatch(passwordFingerprint(account.email.toLowerCase()), challenge.emailFingerprint ?? "");
-    if (!validAccount || !valuesMatch(otpFingerprint(otp), challenge.otpHash ?? "")) {
-      state.attempts += 1; emailChangeOtpAttempts.set(challenge.jti, state);
-      const remaining = getOtpMaxAttempts() - state.attempts;
-      const error = new Error(remaining > 0 ? `Incorrect verification code. ${remaining} attempt${remaining === 1 ? "" : "s"} remaining.` : "Too many incorrect codes. Request a new code.");
-      error.statusCode = remaining > 0 ? 400 : 429; throw error;
+    if (!validAccount) {
+      const error = new Error("Your account credentials changed or are unavailable. Request a new verification code.");
+      error.statusCode = 400;
+      throw error;
     }
-    emailChangeOtpAttempts.set(challenge.jti, { ...state, used: true });
     const emailChangeToken = jwt.sign(
       { role: req.user.role, emailFingerprint: passwordFingerprint(account.email.toLowerCase()) },
       getJwtSecret(),
@@ -1105,20 +999,20 @@ export async function completeConsumerEmailChange(req, res) {
 }
 
 export async function forgotPassword(req, res) {
+  const startedAt = Date.now();
+  let email;
   try {
-    const account = await findPasswordResetAccount(req.body?.email);
-    if (!account || account.status !== "active") {
-      return res.status(404).json({
-        success: false,
-        message: "No active WaterWise account is registered with that email address.",
-        field: "email",
-      });
-    }
-
-    const requestKey = passwordResetRequestKey(req.body?.email);
+    email = normalizePasswordResetEmail(req.body?.email);
+  } catch (error) {
+    return res.status(400).json({ success: false, message: error.message, field: "email" });
+  }
+  try {
+    // Reserve for every valid address, including unknown/inactive accounts.
+    // A fresh namespace avoids exposing pre-fix, existing-account-only history.
+    const requestKey = passwordResetRequestKey(email, "public-password-reset-v2");
     const requestLimit = await reservePasswordResetOtpRequest(requestKey);
-
     if (!requestLimit.allowed) {
+      await waitForPublicResetResponse(startedAt);
       res.set("Retry-After", String(requestLimit.retryAfterSeconds));
       return res.status(429).json({
         success: false,
@@ -1128,37 +1022,52 @@ export async function forgotPassword(req, res) {
       });
     }
 
+    const account = await findPasswordResetAccount(email);
+    const eligible = account?.status === "active";
     const otp = String(randomInt(0, 1_000_000)).padStart(6, "0");
-    const challengeToken = jwt.sign(
+    const decoySecret = randomBytes(32).toString("hex");
+    const innerToken = jwt.sign(
       {
-        role: account.role,
-        otpHash: otpFingerprint(otp),
-        passwordFingerprint: passwordFingerprint(account.password),
+        role: eligible ? account.role : "consumer",
+        // Unknown addresses get real, rate-limited challenge rows but no usable
+        // six-digit code. The placeholder account ID is never used for access.
+        otpHash: otpFingerprint(eligible ? otp : "decoy:" + decoySecret),
+        passwordFingerprint: passwordFingerprint(eligible ? account.password : decoySecret),
+        action: "public-reset:" + requestKey,
+        decoy: !eligible,
       },
       getJwtSecret(),
       {
-        subject: String(account.id),
-        issuer: JWT_ISSUER,
-        audience: OTP_AUDIENCE,
-        expiresIn: getOtpExpiry(),
-        jwtid: createHash("sha256").update(`reset:${account.id}:${Date.now()}:${otp}`).digest("hex"),
+        subject: eligible ? String(account.id) : "1",
+        issuer: JWT_ISSUER, audience: OTP_AUDIENCE, expiresIn: getOtpExpiry(),
+        jwtid: randomBytes(32).toString("hex"),
       },
     );
-    await sendPasswordResetOtp({ email: account.email, otp, username: account.username });
-    return res.status(200).json({
+    await registerOtpChallenge(innerToken, OTP_AUDIENCE);
+    const challengeToken = sealPasswordResetChallenge(innerToken);
+    await waitForPublicResetResponse(startedAt);
+    const response = res.status(200).json({
       success: true,
-      message: "A verification code has been sent to your registered email address.",
+      message: "If an active account exists for this email, a verification code will be sent. Check your inbox and spam folder.",
       challengeToken,
       cooldownSeconds: getOtpResendCooldownSeconds(),
     });
-  } catch (error) {
-    console.error("Forgot password request failed:", error);
-    return res.status(error.statusCode ?? 500).json({
+    // This Express backend is a persistent Node server. Delivery is independent
+    // of the public response; provider delay/failure must not disclose an account.
+    // A process restart can interrupt delivery; users can retry after cooldown.
+    if (eligible) {
+      setImmediate(() => {
+        Promise.resolve().then(() => sendPasswordResetOtp({ email: account.email, otp, username: account.username }))
+          .catch(() => console.error("Password reset email delivery failed."));
+      });
+    }
+    return response;
+  } catch {
+    await waitForPublicResetResponse(startedAt);
+    console.error("Password reset request processing failed.");
+    return res.status(503).json({
       success: false,
-      message: error.statusCode === 400 || process.env.NODE_ENV !== "production"
-        ? error.message
-        : "Unable to send a reset email right now.",
-      ...(error.field ? { field: error.field } : {}),
+      message: "Password reset is temporarily unavailable. Please try again.",
     });
   }
 }
@@ -1199,6 +1108,7 @@ export async function requestAuthenticatedPasswordOtp(req, res) {
     }
     const otp = String(randomInt(0, 1_000_000)).padStart(6, "0");
     const challengeToken = createOtpChallenge(account, otp);
+    await registerOtpChallenge(challengeToken, OTP_AUDIENCE);
     await sendPasswordResetOtp({ email: account.email, otp, username: account.username, purpose: "change" });
     return res.status(200).json({
       success: true,
@@ -1242,9 +1152,6 @@ export async function changeAuthenticatedPassword(req, res) {
 
 export async function verifyPasswordResetOtp(req, res) {
   try {
-    for (const [challengeId, state] of passwordResetOtpAttempts) {
-      if (state.expiresAt <= Date.now()) passwordResetOtpAttempts.delete(challengeId);
-    }
     const { challengeToken, otp } = req.body ?? {};
     if (!challengeToken || !/^\d{6}$/.test(String(otp ?? ""))) {
       const error = new Error("Enter the 6-digit verification code.");
@@ -1253,38 +1160,34 @@ export async function verifyPasswordResetOtp(req, res) {
       throw error;
     }
 
-    const challenge = jwt.verify(challengeToken, getJwtSecret(), {
+    const isPublicChallenge = typeof challengeToken === "string" && challengeToken.startsWith("pr1.");
+    const verificationToken = isPublicChallenge ? openPasswordResetChallenge(challengeToken) : challengeToken;
+    const challenge = jwt.verify(verificationToken, getJwtSecret(), {
       issuer: JWT_ISSUER,
       audience: OTP_AUDIENCE,
     });
     if (!challenge.jti) throw new jwt.JsonWebTokenError("Invalid verification challenge.");
-    const attemptState = passwordResetOtpAttempts.get(challenge.jti) ?? { attempts: 0, expiresAt: challenge.exp * 1000 };
-    if (attemptState.used) {
-      const error = new Error("This verification code has already been used. Request a new code.");
+    await verifyOtpChallenge(verificationToken, challenge, otpFingerprint(otp));
+    if (challenge.decoy) throw new jwt.JsonWebTokenError("Invalid verification challenge.");
+    // Account status can change after issuance. Only an active account may
+    // complete public recovery, even if its original code was correct.
+    let currentHash;
+    if (isPublicChallenge) {
+      const account = await getPasswordResetAccountById(challenge.sub, challenge.role);
+      if (!account || account.status !== "active" || account.role !== challenge.role) {
+        throw new jwt.JsonWebTokenError("Invalid verification challenge.");
+      }
+      currentHash = account.password;
+    } else {
+      // Existing signed challenges from authenticated password changes remain supported.
+      currentHash = await getPasswordHash(challenge.sub, challenge.role);
+    }
+    const validAccount = currentHash && valuesMatch(passwordFingerprint(currentHash), challenge.passwordFingerprint ?? "");
+    if (!validAccount) {
+      const error = new Error("Your account credentials changed or are unavailable. Request a new verification code.");
       error.statusCode = 400;
-      error.field = "otp";
       throw error;
     }
-    if (attemptState.attempts >= getOtpMaxAttempts()) {
-      const error = new Error("Too many incorrect codes. Request a new verification code.");
-      error.statusCode = 429;
-      error.field = "otp";
-      throw error;
-    }
-    const currentHash = await getPasswordHash(challenge.sub, challenge.role);
-    const otpMatches = valuesMatch(otpFingerprint(otp), challenge.otpHash ?? "");
-    const accountMatches = currentHash && valuesMatch(passwordFingerprint(currentHash), challenge.passwordFingerprint ?? "");
-    if (!otpMatches || !accountMatches) {
-      attemptState.attempts += 1;
-      passwordResetOtpAttempts.set(challenge.jti, attemptState);
-      const remaining = getOtpMaxAttempts() - attemptState.attempts;
-      const error = new Error(remaining > 0 ? `Incorrect verification code. ${remaining} attempt${remaining === 1 ? "" : "s"} remaining.` : "Too many incorrect codes. Request a new verification code.");
-      error.statusCode = remaining > 0 ? 400 : 429;
-      error.field = "otp";
-      throw error;
-    }
-
-    passwordResetOtpAttempts.set(challenge.jti, { ...attemptState, used: true });
     const resetToken = jwt.sign(
       { role: challenge.role, passwordFingerprint: passwordFingerprint(currentHash) },
       getJwtSecret(),
