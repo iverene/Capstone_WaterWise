@@ -1,8 +1,4 @@
-import {
-  ai,
-  GEMINI_MODELS,
-  isGeminiConfigured,
-} from "../config/gemini.js";
+import { generateGeminiContent } from "./geminiService.js";
 
 import {
   getOverallMonthlyHistory,
@@ -210,66 +206,7 @@ const normalizeRecommendationResult =
 // GEMINI HELPER
 // ==========================================
 
-const generateRecommendations =
-  async (prompt) => {
-    if (
-      !isGeminiConfigured()
-    ) {
-      throw new Error(
-        "Gemini API key is not configured."
-      );
-    }
-
-    let lastError = null;
-
-    for (
-      const model of
-      GEMINI_MODELS
-    ) {
-      try {
-        console.log(
-          `Trying Gemini model: ${model}`
-        );
-
-        const response =
-          await ai.models
-            .generateContent({
-              model,
-              contents: prompt,
-            });
-
-        const responseText =
-          typeof response.text ===
-          "function"
-            ? response.text()
-            : response.text;
-
-        const parsedResponse =
-          parseGeminiResponse(
-            responseText
-          );
-
-        console.log(
-          `Recommendation generation succeeded using: ${model}`
-        );
-
-        return parsedResponse;
-      } catch (error) {
-        console.warn(
-          `Gemini model ${model} failed: ${error.message}`
-        );
-
-        lastError = error;
-      }
-    }
-
-    throw (
-      lastError ??
-      new Error(
-        "All Gemini models failed."
-      )
-    );
-  };
+const generateRecommendations = (prompt) => generateGeminiContent(prompt, parseGeminiResponse);
 
 // ==========================================
 // OVERALL MONTHLY

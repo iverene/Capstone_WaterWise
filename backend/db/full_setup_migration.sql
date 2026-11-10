@@ -2008,6 +2008,27 @@ DROP FUNCTION IF EXISTS record_consumption_and_billing(
   INTEGER, NUMERIC, NUMERIC, TEXT, DATE, TEXT, NUMERIC, JSONB
 );
 
+-- Whole-number readings and applied usage; decimal average_value remains an audit reference.
+CREATE OR REPLACE FUNCTION waterwise_require_whole_meter_value(p_value NUMERIC, p_label TEXT)
+RETURNS NUMERIC
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path = public
+AS $$
+BEGIN
+    IF p_value IS NOT NULL AND (
+        p_value < 0 OR p_value > 99999999 OR p_value <> TRUNC(p_value)
+    ) THEN
+        RAISE EXCEPTION '% must be a non-negative whole number (no decimals). Review historical decimal records with the office.', p_label
+            USING ERRCODE = '23514';
+    END IF;
+    RETURN p_value;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION waterwise_require_whole_meter_value(NUMERIC, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION waterwise_require_whole_meter_value(NUMERIC, TEXT) TO service_role;
+
 CREATE OR REPLACE FUNCTION record_consumption_and_billing(
     p_consumer_id INTEGER,
     p_present_reading NUMERIC,
@@ -2060,6 +2081,10 @@ BEGIN
        OR (p_initial_previous_reading IS NOT NULL AND p_initial_previous_reading < 0) THEN
         RAISE EXCEPTION 'Meter readings must be non-negative numbers.';
     END IF;
+
+    PERFORM waterwise_require_whole_meter_value(p_present_reading, 'Present reading');
+    PERFORM waterwise_require_whole_meter_value(p_initial_previous_reading, 'Initial previous reading');
+    PERFORM waterwise_require_whole_meter_value(p_estimate_value, 'Applied estimate');
 
     -- Serialize readings for the same consumer, including simultaneous first records.
     PERFORM pg_advisory_xact_lock(p_consumer_id);
@@ -2122,6 +2147,8 @@ BEGIN
     ORDER BY reading_date DESC, id DESC
     LIMIT 1;
 
+    PERFORM waterwise_require_whole_meter_value(v_latest.present_reading, 'Historical previous reading');
+
     -- Resolve the incident (existing authorization or a field declaration).
     IF p_incident IS NOT NULL AND p_incident ? 'id' THEN
         SELECT * INTO v_incident
@@ -2155,15 +2182,18 @@ BEGIN
                 USING ERRCODE = '23505';
         END IF;
 
-        v_incident_prior := ROUND((p_incident->>'priorUsage')::NUMERIC, 2);
-        v_incident_baseline := ROUND(
-            COALESCE(NULLIF(p_incident->>'newBaseline', '')::NUMERIC, 0), 2);
+        v_incident_prior := waterwise_require_whole_meter_value(
+            (p_incident->>'priorUsage')::NUMERIC, 'Incident applied usage');
+        v_incident_baseline := waterwise_require_whole_meter_value(
+            COALESCE(NULLIF(p_incident->>'newBaseline', '')::NUMERIC, 0), 'New meter baseline');
+        PERFORM waterwise_require_whole_meter_value(
+            NULLIF(p_incident->>'oldFinalReading', '')::NUMERIC, 'Old meter final reading');
 
         -- The field discovery path is auto-approved only when the reader accepts
         -- the system average unchanged and the new meter starts at zero.
         v_incident_auto := COALESCE((p_incident->>'autoAuthorize')::BOOLEAN, false)
             AND v_incident_baseline = 0
-            AND ROUND(COALESCE(NULLIF(p_incident->>'averageValue', '')::NUMERIC, -1), 2)
+            AND ROUND(COALESCE(NULLIF(p_incident->>'averageValue', '')::NUMERIC, -1), 0)
                 = v_incident_prior;
 
         INSERT INTO meter_incidents (
@@ -2196,6 +2226,10 @@ BEGIN
         )
         RETURNING * INTO v_incident;
     END IF;
+
+    PERFORM waterwise_require_whole_meter_value(v_incident.old_final_reading, 'Stored old meter final reading');
+    PERFORM waterwise_require_whole_meter_value(v_incident.new_baseline, 'Stored new meter baseline');
+    PERFORM waterwise_require_whole_meter_value(v_incident.prior_usage, 'Stored incident applied usage');
 
     -- The average is resolved by the API (never by the browser). forceZero
     -- records the reader's choice not to carry it into this meter-change reading.
@@ -2257,7 +2291,7 @@ BEGIN
            AND v_average > 0 THEN
             -- For a measured zero on the old meter, the selected average is
             -- carried in addition to whatever the new meter measured.
-            v_carried := ROUND(v_average, 2);
+            v_carried := ROUND(v_average, 0);
             v_estimated := true;
         END IF;
         v_consumption := ROUND(
@@ -2282,6 +2316,11 @@ BEGIN
     IF v_consumption < 0 THEN
         RAISE EXCEPTION 'The computed consumption would be negative. Review the incident details.';
     END IF;
+
+    PERFORM waterwise_require_whole_meter_value(v_previous, 'Previous reading');
+    PERFORM waterwise_require_whole_meter_value(v_present, 'Present reading');
+    PERFORM waterwise_require_whole_meter_value(v_consumption, 'Cubic used');
+    PERFORM waterwise_require_whole_meter_value(v_carried, 'Carried consumption');
 
     -- The RPC creates billing itself. Keep the auto-billing trigger from inserting a duplicate.
     v_previous_auto_billing_setting := current_setting('waterwise.skip_auto_billing', true);
@@ -2556,3 +2595,35 @@ GRANT EXECUTE ON FUNCTION public.reserve_auth_request(TEXT,INTEGER,INTEGER) TO s
 GRANT EXECUTE ON FUNCTION public.begin_account_password_check(TEXT,INTEGER,TEXT,TEXT) TO service_role;
 GRANT EXECUTE ON FUNCTION public.finish_account_password_check(TEXT,INTEGER,TEXT,TEXT,TEXT,BOOLEAN,INTEGER,INTEGER) TO service_role;
 -- END LOGIN HARDENING
+
+-- Enforce new writes without rounding or rewriting historical/paid records.
+-- NOT VALID skips scanning existing rows, but still checks INSERTs/UPDATEs.
+-- An old decimal row must be reviewed before it can be updated.
+DO $whole_readings$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.consumption'::regclass
+          AND conname = 'consumption_whole_meter_values'
+    ) THEN
+        ALTER TABLE public.consumption ADD CONSTRAINT consumption_whole_meter_values CHECK (
+            previous_reading BETWEEN 0 AND 99999999 AND previous_reading = TRUNC(previous_reading)
+            AND present_reading BETWEEN 0 AND 99999999 AND present_reading = TRUNC(present_reading)
+            AND consumption BETWEEN 0 AND 99999999 AND consumption = TRUNC(consumption)
+            AND carried_consumption BETWEEN 0 AND 99999999 AND carried_consumption = TRUNC(carried_consumption)
+            AND (new_baseline IS NULL OR (new_baseline BETWEEN 0 AND 99999999 AND new_baseline = TRUNC(new_baseline)))
+        ) NOT VALID;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.meter_incidents'::regclass
+          AND conname = 'meter_incidents_whole_meter_values'
+    ) THEN
+        ALTER TABLE public.meter_incidents ADD CONSTRAINT meter_incidents_whole_meter_values CHECK (
+            (old_final_reading IS NULL OR (old_final_reading BETWEEN 0 AND 99999999 AND old_final_reading = TRUNC(old_final_reading)))
+            AND prior_usage BETWEEN 0 AND 99999999 AND prior_usage = TRUNC(prior_usage)
+            AND new_baseline BETWEEN 0 AND 99999999 AND new_baseline = TRUNC(new_baseline)
+        ) NOT VALID;
+    END IF;
+END;
+$whole_readings$;

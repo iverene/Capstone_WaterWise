@@ -42,6 +42,15 @@ BREVO_FROM_EMAIL=notifications@example.com
 BREVO_FROM_NAME=WaterWise
 ```
 
+All OTP email flows share `templates/otp.brevo.html`. To use the matching hosted
+Brevo template, set `BREVO_TEMPLATE_OTP=6` (or your shared template's actual ID).
+The service supplies `heading`, `eyebrow`, `username`, `intro`, `code_label`,
+`otp_code`, `expiry_label`, `security_note`, and `year`. Expiration text follows
+`OTP_EXPIRY`. Leave the shared ID unset to render the local HTML instead.
+The old per-flow `BREVO_TEMPLATE_*` variables are no longer read; retained older
+HTML files are reference copies. Hosted subject and preview text remain editable
+in Brevo using the shared parameters.
+
 `SUPABASE_KEY` is accepted as a fallback in the code, but the backend-only RLS design requires the service-role key in normal deployment.
 
 ### Server and CORS
@@ -106,6 +115,7 @@ UPSTASH_REDIS_REST_URL=
 UPSTASH_REDIS_REST_TOKEN=
 
 GEMINI_API_KEY=
+GEMINI_API_KEY_FALLBACK=
 AI_ANALYSIS_SCHEDULER_ENABLED=true
 
 VAPID_PUBLIC_KEY=
@@ -115,7 +125,26 @@ VAPID_SUBJECT=mailto:notifications@example.com
 NOTIFICATION_REMINDER_INTERVAL_MS=21600000
 ```
 
-Generate VAPID keys with `npm run generate-vapid-keys`.
+Configure the existing VAPID key pair in the backend environment. Keep the same keys to preserve current browser push subscriptions.
+
+Gemini predictions and recommendations use `services/geminiService.js`. The optional
+fallback key is tried after an eligible primary failure on the same model. The model
+order is `gemini-3.5-flash-lite`, `gemini-3.5-flash`, then `gemini-3.1-flash-lite`.
+Duplicate keys are deduplicated. Each request has a 30-second timeout. Quota failures
+cool down the affected key/model pair for at least five minutes (honoring longer
+Google retry hints up to 24 hours); temporary failures use one minute, model-not-found
+failures one hour, and authentication failures cool down the key for fifteen minutes.
+Cooldowns are process-local and shared by both generation services. Existing cached
+results are not replaced when all candidates fail. Logs identify only the key label,
+model, and failure category; they do not include credentials or prompt contents.
+
+`services/aiStatusService.js` aggregates the full scheduled run's outcome before
+publishing a status. `GET /api/admin/dashboard/ai-status` requires Admin/Super Admin
+authentication and sends `Cache-Control: no-store`. It reports a stable notification
+ID for repeated incidents, usage-limit recovery, and failed updates. On failure it
+also checks whether saved AI results exist so the frontend can choose accurate toast
+wording. Status is process-local, resets on restart, and is not synchronized across
+instances. A successful subsequent run clears the unavailable state.
 
 ## Database
 
@@ -129,6 +158,7 @@ Operational SQL files:
 - `db/remove_future_consumption_records.sql` — destructive cleanup with JSON backups; review before use.
 - `db/seed_admin_users_migration.sql` — initial staff seed; replace credentials and change seeded passwords immediately.
 - `db/staff_action_lockout_migration.sql` — compatibility patch for older databases.
+- `db/whole_number_readings_migration.sql` — whole-number reading/usage validation for an existing database, with read-only legacy decimal audits.
 
 ## Authentication model
 
@@ -219,6 +249,15 @@ Resident single-record access is intentionally routed through owner-checked list
 - Paid consumption is protected against mutation.
 - SQL is the final authority for tier calculation and due-date rules.
 
+Meter readings, old-meter closing readings, new baselines, applied carry/estimates,
+and final consumption must be whole numbers. `utils/meterReadingPolicy.js` validates
+incoming values before database writes. The reading RPC and table constraints enforce
+the same rule. Meter-incident `average_value` keeps the computed two-decimal average;
+`prior_usage` applies nearest-whole rounding with `.5` up. Existing decimal rows are
+not rewritten: the upgrade constraints use `NOT VALID`, which preserves existing
+rows but checks new inserts/updates. Historical decimal baselines/open incidents
+require explicit office review before a new reading can use them.
+
 ## Schedulers and workers
 
 Starting `server.js` launches:
@@ -239,7 +278,6 @@ Upstash Redis is optional. It supports shared consumption caches, session-activi
 | `npm run dev` | Start with nodemon |
 | `npm start` | Start with Node |
 | `npm test` | Run Node's test runner |
-| `npm run generate-vapid-keys` | Create a VAPID key pair |
 
 No permanent test files are currently committed. Add focused tests when changing security, financial transactions, owner checks, or schedulers.
 

@@ -15,6 +15,7 @@ import { getMonthlyBaselineStatus, getYearlyBaselineStatus } from "../utils/base
 import { hasDismissedAnalyticsBaselineWarning, markAnalyticsBaselineWarningDismissed } from "../utils/analyticsBaselineToastSession";
 import { useToast } from "../components/Toast";
 import PageHeader from "../components/PageHeader";
+import AiStatusNotice from "../components/AiStatusNotice";
 
 const TABS = [
   {
@@ -115,6 +116,7 @@ export default function AnalyticsDashboard() {
 
   return (
     <main className="space-y-5 sm:space-y-6" data-testid="analytics-dashboard">
+      <AiStatusNotice />
       <PageHeader
         description="Understand expected demand, identify unusual consumption, and turn system data into practical barangay actions."
         title="Analytics"

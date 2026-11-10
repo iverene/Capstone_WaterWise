@@ -1,6 +1,7 @@
 import { acquireRedisLock, redis } from "../config/redis.js";
 import { generateAllPredictionsService } from "./predictionServices.js";
 import { generateAllRecommendationsService } from "./recommendationServices.js";
+import { trackAiAnalysisRun } from "./aiStatusService.js";
 
 const MANILA_UTC_OFFSET_MS = 8 * 60 * 60 * 1000;
 const SCHEDULED_HOURS = [0, 12, 16];
@@ -44,13 +45,15 @@ export async function runScheduledAiAnalysis() {
   }
 
   try {
-    const predictionResults = await generateAllPredictionsService();
-    const recommendationResults = await generateAllRecommendationsService();
-    return {
-      skipped: false,
-      predictions: predictionResults,
-      recommendations: recommendationResults,
-    };
+    return await trackAiAnalysisRun(async () => {
+      const predictionResults = await generateAllPredictionsService();
+      const recommendationResults = await generateAllRecommendationsService();
+      return {
+        skipped: false,
+        predictions: predictionResults,
+        recommendations: recommendationResults,
+      };
+    });
   } finally {
     await releaseLock();
   }

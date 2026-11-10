@@ -10,6 +10,7 @@ import {
   ReceiptText,
 } from "lucide-react";
 import { TIER_DEFAULTS, breakdownTieredBill, computeTieredBill } from "../utils/waterBill";
+import { acceptsWholeReading, isWholeMeterValue } from "../utils/meterReadingPolicy";
 
 const currency = (value) =>
   `₱${Number(value ?? 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}`;
@@ -32,7 +33,6 @@ const SummaryItem = ({ label, value, tone = "" }) => (
   </div>
 );
 
-const acceptsDecimal = (value) => /^\d*(\.\d{0,2})?$/.test(value);
 const createIdempotencyKey = () =>
   globalThis.crypto?.randomUUID?.() ??
   `meter-reading-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -95,15 +95,14 @@ export default function ConsumptionEntryPanel({ consumer, onCancel, onDirtyChang
     anomalyBaseline == null || anomalyValue > Math.max(anomalyBaseline * 1.75, anomalyBaseline + 25)
   );
 
-  const changeDecimal = (setter) => (event) => {
+  const changeWholeReading = (setter) => (event) => {
     const { value } = event.target;
-    if (!acceptsDecimal(value)) return;
     setter(value);
     const nextPreviousReading = setter === setInitialPreviousReading ? value : initialPreviousReading;
     const nextCurrentReading = setter === setCurrentReading ? value : currentReading;
     onDirtyChange?.(Boolean(nextPreviousReading || nextCurrentReading));
     setAnomalyAcknowledged(false);
-    setError("");
+    setError(acceptsWholeReading(value) ? "" : "Enter whole numbers only (no decimals).");
   };
 
   const toggleNoUsage = (event) => {
@@ -124,6 +123,12 @@ export default function ConsumptionEntryPanel({ consumer, onCancel, onDirtyChang
     }
     if (!hasValues || !Number.isFinite(previousValue) || !Number.isFinite(currentValue) || currentValue < 0) {
       setError("Enter a valid current reading.");
+      return;
+    }
+    if (!isWholeMeterValue(previousReading) || !isWholeMeterValue(currentReading) ||
+        (appliesIncident && (!isWholeMeterValue(baselineValue) || !isWholeMeterValue(effectiveCarry))) ||
+        !Number.isSafeInteger(consumption)) {
+      setError("Readings and cubic used must be whole numbers. Ask the office to review any historical decimal reading or meter incident.");
       return;
     }
     if (appliesIncident) {
@@ -200,19 +205,19 @@ export default function ConsumptionEntryPanel({ consumer, onCancel, onDirtyChang
             {appliesIncident && consumer.hasPreviousRecord ? (
               <label className="text-sm font-bold text-slate-700">
                 New meter baseline
-                <input className="ww-field mt-2 cursor-not-allowed bg-slate-100 p-3 font-mono text-lg tabular-nums" inputMode="decimal" readOnly type="text" value={baselineValue.toLocaleString()} />
+                <input className="ww-field mt-2 cursor-not-allowed bg-slate-100 p-3 font-mono text-lg tabular-nums" inputMode="numeric" pattern="[0-9]*" title="Enter whole numbers only (no decimals)." readOnly type="text" value={baselineValue.toLocaleString()} />
                 <span className="mt-1.5 block text-xs font-medium leading-5 text-slate-500">The new meter started here. Type its current value on the right; it cannot be lower than this.</span>
               </label>
             ) : (
               <label className="text-sm font-bold text-slate-700">
                 {appliesIncident ? "Old meter last reading" : "Previous reading"}
-                <input className={`ww-field mt-2 p-3 font-mono text-lg tabular-nums ${consumer.hasPreviousRecord ? "cursor-not-allowed bg-slate-100" : ""}`} inputMode="decimal" onChange={changeDecimal(setInitialPreviousReading)} placeholder={consumer.hasPreviousRecord ? undefined : "From manual logbook"} readOnly={consumer.hasPreviousRecord} required type="text" value={previousReading ?? ""} />
+                <input className={`ww-field mt-2 p-3 font-mono text-lg tabular-nums ${consumer.hasPreviousRecord ? "cursor-not-allowed bg-slate-100" : ""}`} inputMode="numeric" pattern="[0-9]*" title="Enter whole numbers only (no decimals)." onChange={changeWholeReading(setInitialPreviousReading)} placeholder={consumer.hasPreviousRecord ? undefined : "From manual logbook"} readOnly={consumer.hasPreviousRecord} required type="text" value={previousReading ?? ""} />
                 {!consumer.hasPreviousRecord && <span className="mt-1.5 block text-xs font-medium leading-5 text-amber-700">First digital entry: copy the last cumulative value from the manual logbook.</span>}
               </label>
             )}
             <div className="text-sm font-bold text-slate-700">
               <label htmlFor="meter-current-reading">{appliesIncident ? "New meter reading" : "Current reading"}</label>
-              <input autoComplete="off" autoFocus className={`ww-field mt-2 p-3 font-mono text-lg tabular-nums ${noUsageConfirmed ? "cursor-not-allowed bg-slate-100" : ""}`} id="meter-current-reading" inputMode="decimal" onChange={changeDecimal(setCurrentReading)} placeholder="Type meter value" readOnly={noUsageConfirmed} required type="text" value={currentReading} />
+              <input autoComplete="off" autoFocus className={`ww-field mt-2 p-3 font-mono text-lg tabular-nums ${noUsageConfirmed ? "cursor-not-allowed bg-slate-100" : ""}`} id="meter-current-reading" inputMode="numeric" pattern="[0-9]*" title="Enter whole numbers only (no decimals)." onChange={changeWholeReading(setCurrentReading)} placeholder="Type meter value" readOnly={noUsageConfirmed} required type="text" value={currentReading} />
               {appliesIncident && <span className="mt-1.5 block text-xs font-medium leading-5 text-slate-500">Type the value on the new meter. The old meter&apos;s usage is carried automatically.</span>}
             </div>
           </div>

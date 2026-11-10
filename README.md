@@ -231,7 +231,9 @@ All 21 main application tables have Row Level Security enabled. They intentional
 
 The other files in `backend/db/` are operational utilities: a read-only payment audit, a destructive future-reading cleanup with backups, an initial staff seed, and an older-installation compatibility patch. Review each file before running it; only `full_setup_migration.sql` is the one-shot schema for a fresh database.
 
-Web Push uses `consumer_push_subscriptions` for browser delivery endpoints and `notification_push_jobs` as a queue populated by a database trigger whenever a notification is inserted or materially updated. Generate a VAPID key pair once with `npm run generate-vapid-keys` inside `backend`, then set `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and a `VAPID_SUBJECT` such as `mailto:admin@example.com` in the backend environment. Never expose the private key to the frontend.
+Existing databases can apply the whole-number policy with `backend/db/whole_number_readings_migration.sql` instead of rerunning the full setup. It updates the reading transaction and adds constraints for future inserts/updates. Existing decimal records are retained and listed by read-only audit queries; review them before correction, especially if already billed/paid. The migration does not change balances or payments.
+
+Web Push uses `consumer_push_subscriptions` for browser delivery endpoints and `notification_push_jobs` as a queue populated by a database trigger whenever a notification is inserted or materially updated. Set the existing `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and a `VAPID_SUBJECT` such as `mailto:admin@example.com` in the backend environment. Keep the same key pair to preserve current browser push subscriptions. Never expose the private key to the frontend.
 
 The frontend includes `frontend/vercel.json`, which rewrites direct application paths such as `/consumer/home` to `index.html`. Keep the Vercel project Root Directory set to `frontend` so notification clicks and browser refreshes resolve through React Router.
 
@@ -251,6 +253,7 @@ JWT_SECRET=use-a-long-random-secret-with-at-least-32-characters
 BREVO_API_KEY=xkeysib-your-brevo-api-key
 BREVO_FROM_EMAIL=your-verified-sender@example.com
 BREVO_FROM_NAME=Sucol Water System
+BREVO_TEMPLATE_OTP=6
 
 # Optional shared cache and distributed locks
 UPSTASH_REDIS_REST_URL=https://your-database.upstash.io
@@ -258,6 +261,7 @@ UPSTASH_REDIS_REST_TOKEN=your-upstash-rest-token
 
 # Optional AI features
 GEMINI_API_KEY=your-gemini-api-key
+GEMINI_API_KEY_FALLBACK=your-optional-backup-gemini-api-key
 # Optional; set to false to disable the daily 12 AM/12 PM/4 PM Manila AI schedule.
 AI_ANALYSIS_SCHEDULER_ENABLED=true
 
@@ -293,6 +297,8 @@ NOTIFICATION_REMINDER_INTERVAL_MS=21600000
 ```
 
 `BREVO_FROM_EMAIL` must be an active, verified sender in the Brevo account associated with `BREVO_API_KEY`. Password recovery, admin login, staff-action, resident password-change, and email-change codes use the Brevo Transactional Email API. For better deliverability, authenticate a sender domain with DKIM and DMARC.
+
+All OTP flows use the shared template selected by `BREVO_TEMPLATE_OTP` (replace `6` with your actual shared template ID). Without this variable, the backend renders `backend/templates/otp.brevo.html` locally. The heading, instructions, code, security message, and expiration are supplied per flow; expiration follows `OTP_EXPIRY`. Legacy per-flow template-ID variables are no longer used.
 
 Upstash credentials are server-only. When they are absent or Redis is temporarily unavailable, WaterWise bypasses the shared cache and queries Supabase directly.
 
@@ -536,7 +542,13 @@ and skips Gemini when consumption and recommendation context have not changed.
 Opening or refreshing Analytics only reads stored results and never initiates
 Gemini generation.
 
+Predictions and recommendations share one Gemini sender. It tries `gemini-3.5-flash-lite` first, then `gemini-3.5-flash` and `gemini-3.1-flash-lite`. For each model, the primary API key is tried before the optional fallback key. Quota errors cool down that key/model pair for at least five minutes; temporary errors use a one-minute cooldown, unavailable models one hour, and authentication failures disable that key locally for fifteen minutes. Cooldowns are shared by both services within each backend process. Invalid requests are not retried across keys. If all candidates fail, generation reports an error and existing stored results remain available. The fallback key is optional; it needs its own valid project access and quota.
+
+Admin/Super Admin Analytics shows an informational toast when a usage limit required backup/model recovery, or a warning when the latest AI update failed. The notice distinguishes existing saved analysis from an empty AI cache. A protected, uncached `GET /api/admin/dashboard/ai-status` endpoint reports the outcome of the full scheduled run without exposing credentials or provider errors. The page checks on entry, foreground/online return, data refresh, and once per minute while visible. Notifications are deduplicated per account in the browser session. Status is process-local, resets on backend restart, and is not shared across backend instances.
+
 - A consumer can have only one accepted reading for a given month.
+- Actual readings, meter baselines, carried/applied usage, and final cubic used must be non-negative whole numbers. Frontend, backend, and database checks reject decimal readings.
+- Incident `average_value` retains the computed two-decimal average for reference. Applied `prior_usage` is rounded to the nearest whole m³, with `.5` rounded up (for example, `9.33` → `9` and `9.50` → `10`).
 - Reading and billing creation is one Postgres transaction; a partial financial record is not committed.
 - Payment-backed consumption records are protected from silent mutation.
 - Notifications may target one consumer or be system-wide.

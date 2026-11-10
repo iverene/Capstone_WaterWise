@@ -1,5 +1,6 @@
 import { supabase } from "../config/supabase.js";
 import { getSystemSetting } from "./systemSettingsModels.js";
+import { wholeMeterValue } from "../utils/meterReadingPolicy.js";
 
 const INCIDENT_FIELDS = `
   id, consumer_id, incident_type, effective_date,
@@ -288,7 +289,7 @@ const getThreeMonthAverage = async (consumerId, effectiveDate) => {
   }
 
   return values.length
-    ? Math.ceil(values.reduce((total, value) => total + value, 0) / values.length)
+    ? round2(values.reduce((total, value) => total + value, 0) / values.length)
     : null;
 };
 
@@ -303,7 +304,11 @@ export async function resolveIncidentPriorUsage(
   consumerId,
   { oldFinalReading = null, effectiveDate = null, readingDate = null } = {},
 ) {
+  oldFinalReading = wholeMeterValue(oldFinalReading, "Old meter final reading", true);
   const latest = await latestRecordedReading(consumerId);
+  if (latest && !Number.isSafeInteger(latest.presentReading)) {
+    throw createError("The previous meter reading contains decimals. Ask the office to review the historical record before recording a new reading.");
+  }
   if (latest == null) {
     if (oldFinalReading == null) {
       throw createError("Enter the old meter closing reading because this consumer has no previous reading.");
@@ -335,7 +340,7 @@ export async function resolveIncidentPriorUsage(
     // than the incident date.
     if (incidentDate === currentReadingDate) {
       return {
-        priorUsage: latest.consumption,
+        priorUsage: Math.round(latest.consumption),
         basis: "previous_consumption",
         averageValue: null,
         window: null,
@@ -365,7 +370,7 @@ export async function resolveIncidentPriorUsage(
     }
     const averageValue = await getThreeMonthAverage(consumerId, incidentDate);
     return {
-      priorUsage: averageValue ?? await getMinimumChargeM3(),
+      priorUsage: averageValue == null ? await getMinimumChargeM3() : Math.round(averageValue),
       basis: averageValue == null ? "minimum_charge" : "three_month_average",
       averageValue,
       window: averageValue == null ? null : 3,
@@ -425,15 +430,8 @@ export async function createMeterIncident(payload, actor) {
     }
   }
 
-  const newBaseline = toNumberOrNull(payload.newBaseline);
-  if (newBaseline == null || newBaseline < 0) {
-    throw createError("A non-negative new meter baseline is required.");
-  }
-
-  const oldFinalReading = toNumberOrNull(payload.oldFinalReading);
-  if (oldFinalReading != null && oldFinalReading < 0) {
-    throw createError("The old meter final reading cannot be negative.");
-  }
+  const newBaseline = wholeMeterValue(payload.newBaseline, "New meter baseline");
+  const oldFinalReading = wholeMeterValue(payload.oldFinalReading, "Old meter final reading", true);
 
   const resolved = await resolveIncidentPriorUsage(consumerId, {
     oldFinalReading,
@@ -539,19 +537,14 @@ export async function updateMeterIncident(id, payload, actor) {
     ? normalizeIncidentType(payload.incidentType)
     : incident.incidentType;
 
-  const oldFinalReading = payload.oldFinalReading === undefined
-    ? incident.oldFinalReading
-    : toNumberOrNull(payload.oldFinalReading);
-  if (oldFinalReading != null && oldFinalReading < 0) {
-    throw createError("The old meter final reading cannot be negative.");
-  }
-
-  const newBaseline = payload.newBaseline === undefined
-    ? incident.newBaseline
-    : toNumberOrNull(payload.newBaseline);
-  if (newBaseline == null || newBaseline < 0) {
-    throw createError("A non-negative new meter baseline is required.");
-  }
+  const oldFinalReading = wholeMeterValue(
+    payload.oldFinalReading === undefined ? incident.oldFinalReading : payload.oldFinalReading,
+    "Old meter final reading", true,
+  );
+  const newBaseline = wholeMeterValue(
+    payload.newBaseline === undefined ? incident.newBaseline : payload.newBaseline,
+    "New meter baseline",
+  );
 
   const resolved = await resolveIncidentPriorUsage(consumerId, {
     oldFinalReading,

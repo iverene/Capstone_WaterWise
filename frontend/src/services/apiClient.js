@@ -56,7 +56,7 @@ apiClient.defaults.adapter = async (config) => {
   }
 
   const requestKey = getRequestKey(config);
-  if (["/auth/me", "/auth/admin/trusted-devices"].includes(requestKey.split("?")[0])) {
+  if (["/auth/me", "/auth/admin/trusted-devices", "/admin/dashboard/ai-status"].includes(requestKey.split("?")[0])) {
     return send();
   }
   const cacheContext = captureCacheContext();

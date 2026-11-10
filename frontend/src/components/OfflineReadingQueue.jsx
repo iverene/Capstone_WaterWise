@@ -23,10 +23,10 @@ function ReadingCorrection({ record }) {
       <p className="text-sm text-amber-900">{record.syncError}</p>
       <p className="text-xs text-slate-600">Saved on this device. Correct the meter value or retry after the reported issue is resolved.</p>
       <label className="block text-sm font-semibold">Current meter reading
-        <input className="ww-field mt-1 w-full" disabled={busy} inputMode="decimal" min="0" onChange={e => setCurrentReading(e.target.value)} required step="0.01" type="number" value={currentReading} />
+        <input className="ww-field mt-1 w-full" disabled={busy} inputMode="numeric" min="0" onChange={e => setCurrentReading(e.target.value)} required step="1" type="number" value={currentReading} />
       </label>
       {record.initialPreviousReading != null && <label className="block text-sm font-semibold">Initial previous reading
-        <input className="ww-field mt-1 w-full" disabled={busy} inputMode="decimal" min="0" onChange={e => setPreviousReading(e.target.value)} required step="0.01" type="number" value={previousReading} />
+        <input className="ww-field mt-1 w-full" disabled={busy} inputMode="numeric" min="0" onChange={e => setPreviousReading(e.target.value)} required step="1" type="number" value={previousReading} />
       </label>}
       {error && <p className="text-sm text-red-700" role="alert">{error}</p>}
       <button className="ww-primary-button min-h-11 px-4 py-2 text-sm disabled:opacity-50" disabled={busy} type="submit">{busy ? "Retrying…" : "Save correction and retry"}</button>
