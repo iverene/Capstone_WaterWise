@@ -1,12 +1,10 @@
-import { acquireSchedulerLease } from "../models/schedulerLeaseModels.js";
 import { generateAllPredictionsService } from "./predictionServices.js";
 import { generateAllRecommendationsService } from "./recommendationServices.js";
 import { trackAiAnalysisRun } from "./aiStatusService.js";
 
 const MANILA_UTC_OFFSET_MS = 8 * 60 * 60 * 1000;
 const SCHEDULED_HOURS = [0, 12, 16];
-const LOCK_KEY = "waterwise:ai-analysis:scheduled-run";
-const LOCK_TTL_SECONDS = 3 * 60 * 60;
+let scheduledAnalysisInFlight = null;
 
 export function getNextAiAnalysisRun(now = new Date()) {
   const nowMs = now.getTime();
@@ -34,23 +32,24 @@ export function getNextAiAnalysisRun(now = new Date()) {
 }
 
 export async function runScheduledAiAnalysis() {
-  const releaseLock = await acquireSchedulerLease(LOCK_KEY, LOCK_TTL_SECONDS);
-  if (!releaseLock) {
-    return { skipped: true, reason: "Another backend instance owns the AI analysis lock." };
+  if (scheduledAnalysisInFlight) {
+    return { skipped: true, reason: "The AI analysis is already running on this backend." };
   }
 
+  scheduledAnalysisInFlight = trackAiAnalysisRun(async () => {
+    const predictionResults = await generateAllPredictionsService();
+    const recommendationResults = await generateAllRecommendationsService();
+    return {
+      skipped: false,
+      predictions: predictionResults,
+      recommendations: recommendationResults,
+    };
+  });
+
   try {
-    return await trackAiAnalysisRun(async () => {
-      const predictionResults = await generateAllPredictionsService();
-      const recommendationResults = await generateAllRecommendationsService();
-      return {
-        skipped: false,
-        predictions: predictionResults,
-        recommendations: recommendationResults,
-      };
-    });
+    return await scheduledAnalysisInFlight;
   } finally {
-    await releaseLock();
+    scheduledAnalysisInFlight = null;
   }
 }
 
