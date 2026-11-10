@@ -2,6 +2,7 @@
 
 import { supabase } from "../config/supabase.js";
 import { fetchAllPages } from "../utils/supabasePagination.js";
+import { wholeMeterValue } from "../utils/meterReadingPolicy.js";
 import { composeFullName } from "./consumerModels.js";
 import {
   listOpenIncidents,
@@ -635,12 +636,8 @@ export const createConsumptionReading = async ({
     throw readingError("A valid reading request key is required.");
   }
 
-  const parsedPresentReading = presentReading == null || presentReading === ""
-    ? null
-    : Number(presentReading);
-  const parsedInitialPreviousReading = initialPreviousReading == null
-    ? null
-    : Number(initialPreviousReading);
+  const parsedPresentReading = wholeMeterValue(presentReading, "Present reading", source === "estimated");
+  const parsedInitialPreviousReading = wholeMeterValue(initialPreviousReading, "Initial previous reading", true);
   const parsedEstimate = estimateValue == null || estimateValue === ""
     ? null
     : Number(estimateValue);
@@ -661,9 +658,9 @@ export const createConsumptionReading = async ({
 
   if (
     source === "estimated" &&
-    (parsedEstimate == null || !Number.isFinite(parsedEstimate) || parsedEstimate <= 0)
+    (parsedEstimate == null || !Number.isSafeInteger(parsedEstimate) || parsedEstimate <= 0)
   ) {
-    throw readingError("An estimate value greater than zero is required.");
+    throw readingError("The applied estimate must be a positive whole number (no decimals).");
   }
 
   if (
@@ -683,6 +680,7 @@ export const createConsumptionReading = async ({
         forceMinimumCharge: incident.forceMinimumCharge === true,
       };
     } else if (incident.oldFinalReading != null) {
+      wholeMeterValue(incident.newBaseline ?? 0, "New meter baseline");
       const recorderId = recordedById ?? incident.recordedById;
       if (!Number.isInteger(Number(recorderId)) || Number(recorderId) < 1) {
         throw readingError("The meter incident must be recorded by an authenticated user.", 401);
@@ -737,7 +735,7 @@ export const createConsumptionReading = async ({
       ? 409
       : error.code === "23503" || /not found/i.test(message)
         ? 404
-        : /required|cannot|inactive|assign the consumer|later than|only be supplied|negative|not valid|requires at least/i.test(message)
+        : /required|cannot|inactive|assign the consumer|later than|only be supplied|negative|not valid|requires at least|whole number|contains decimals/i.test(message)
           ? 400
           : 500;
     throw readingError(message, statusCode);

@@ -1,4 +1,4 @@
-import { ai, GEMINI_MODELS, isGeminiConfigured } from "../config/gemini.js";
+import { generateGeminiContent } from "./geminiService.js";
 import {
   getAllPuroksMonthlyHistory,
   getAllPuroksYearlyHistory,
@@ -39,28 +39,7 @@ const parseGeminiJson = (responseText) => {
   }
 };
 
-const generatePrediction = async (prompt) => {
-  if (!isGeminiConfigured()) {
-    throw new Error("Gemini API is not configured.");
-  }
-
-  let lastError;
-
-  for (const model of GEMINI_MODELS) {
-    try {
-      const response = await ai.models.generateContent({ model, contents: prompt });
-      const responseText =
-        typeof response.text === "function" ? response.text() : response.text;
-
-      return parseGeminiJson(responseText);
-    } catch (error) {
-      console.warn(`Gemini model ${model} failed:`, error.message);
-      lastError = error;
-    }
-  }
-
-  throw lastError ?? new Error("All Gemini models failed.");
-};
+const generatePrediction = (prompt) => generateGeminiContent(prompt, parseGeminiJson);
 
 const singlePredictionPrompt = ({ historical, period, purok }) => `
 You are a water demand forecasting AI.

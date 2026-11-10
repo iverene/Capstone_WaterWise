@@ -2,20 +2,23 @@ import "dotenv/config";
 import { GoogleGenAI } from "@google/genai";
 
 export const GEMINI_MODELS = [
+  "gemini-3.5-flash-lite",
   "gemini-3.5-flash",
   "gemini-3.1-flash-lite",
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
-  "gemini-2.0-flash",
-  "gemini-2.0-flash-lite",
 ];
 
-export const ai = process.env.GEMINI_API_KEY
-  ? new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
-    })
-  : null;
+const credentials = [
+  ["primary", process.env.GEMINI_API_KEY?.trim()],
+  ["fallback", process.env.GEMINI_API_KEY_FALLBACK?.trim()],
+];
+const seenKeys = new Set();
+
+export const geminiClients = credentials.flatMap(([label, apiKey]) => {
+  if (!apiKey || seenKeys.has(apiKey)) return [];
+  seenKeys.add(apiKey);
+  return [{ label, client: new GoogleGenAI({ apiKey, httpOptions: { timeout: 30000 } }) }];
+});
 
 export const isGeminiConfigured = () => {
-  return Boolean(process.env.GEMINI_API_KEY);
+  return geminiClients.length > 0;
 };

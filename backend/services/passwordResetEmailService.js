@@ -1,21 +1,19 @@
-import "dotenv/config";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { BrevoClient } from "@getbrevo/brevo";
+import { getOtpExpiry } from "../config/auth.js";
 
-const templatesDir = join(dirname(fileURLToPath(import.meta.url)), "..", "templates");
-const templateCache = new Map();
+const templatePath = join(dirname(fileURLToPath(import.meta.url)), "..", "templates", "otp.brevo.html");
+let templatePromise;
+let brevoClient;
 
-async function loadTemplate(filename) {
-  if (!templateCache.has(filename)) {
-    templateCache.set(filename, await readFile(join(templatesDir, filename), "utf8"));
-  }
-  return templateCache.get(filename);
-}
-
-function renderTemplate(template, data) {
-  return template.replace(/{{\s*(?:params\.)?(\w+)\s*}}/g, (_, key) => data[key] ?? "");
+function loadTemplate() {
+  templatePromise ??= readFile(templatePath, "utf8").catch((error) => {
+    templatePromise = undefined;
+    throw error;
+  });
+  return templatePromise;
 }
 
 function escapeHtml(value) {
@@ -25,7 +23,12 @@ function escapeHtml(value) {
   );
 }
 
-let brevoClient;
+function renderTemplate(template, params) {
+  return template.replace(/{{\s*(?:params\.)?(\w+)\s*}}/g, (_, key) => {
+    if (!Object.hasOwn(params, key)) throw new Error(`Missing OTP email parameter: ${key}`);
+    return escapeHtml(params[key]);
+  });
+}
 
 function getMailConfiguration() {
   const apiKey = process.env.BREVO_API_KEY;
@@ -42,228 +45,131 @@ function getMailConfiguration() {
   return { client: brevoClient, sender: { email: fromEmail, name: fromName } };
 }
 
-async function sendTransactionalEmail({ to, subject, text, html, templateId, params }) {
-  const { client, sender } = getMailConfiguration();
+function getHostedTemplateId() {
+  const raw = String(process.env.BREVO_TEMPLATE_OTP ?? "").trim();
+  if (!raw) return null;
+  const id = Number(raw);
+  if (!Number.isInteger(id) || id <= 0) {
+    throw new Error("BREVO_TEMPLATE_OTP must be a positive template ID or left unset.");
+  }
+  return id;
+}
 
+function getOtpExpiryLabel() {
+  const duration = getOtpExpiry();
+  // getOtpExpiry() returns numeric seconds or a validated duration string.
+  // The year multiplier matches jsonwebtoken's duration-string interpretation.
+  const unitMs = { ms: 1, s: 1000, m: 60000, h: 3600000, d: 86400000,
+    w: 604800000, y: 31557600000 };
+  let milliseconds;
+  if (typeof duration === "number") {
+    milliseconds = duration * 1000;
+  } else {
+    const [, amount, unit] = duration.trim().match(/^(\d+)\s*(ms|s|m|h|d|w|y)$/i);
+    milliseconds = Number(amount) * unitMs[unit.toLowerCase()];
+  }
+  for (const [unit, size] of [["day", 86400000], ["hour", 3600000], ["minute", 60000], ["second", 1000]]) {
+    if (milliseconds >= size && milliseconds % size === 0) {
+      const count = milliseconds / size;
+      return `${count} ${unit}${count === 1 ? "" : "s"}`;
+    }
+  }
+  return `${milliseconds / 1000} seconds`;
+}
+
+// All flows use the same parameters and design. Hosted subjects/preview text
+// remain editable in Brevo; the local fallback supplies its own subject/text.
+async function sendOtpEmail({ email, otp, username, eyebrow, heading, codeLabel, intro, securityNote }) {
+  const params = {
+    username: String(username),
+    otp_code: String(otp),
+    year: String(new Date().getFullYear()),
+    eyebrow,
+    heading,
+    code_label: codeLabel,
+    intro,
+    expiry_label: getOtpExpiryLabel(),
+    security_note: securityNote,
+  };
+  const { client, sender } = getMailConfiguration();
+  const templateId = getHostedTemplateId();
   if (templateId) {
-    const payload = {
+    await client.transactionalEmails.sendTransacEmail({
       sender,
-      to: [{ email: to }],
-      templateId: Number(templateId),
+      to: [{ email }],
+      templateId,
       params,
-    };
-    if (subject) payload.subject = subject;
-    return client.transactionalEmails.sendTransacEmail(payload);
+    });
+    return;
   }
 
-  return client.transactionalEmails.sendTransacEmail({
+  const subject = `Your WaterWise ${codeLabel} is ${otp}`;
+  const html = renderTemplate(await loadTemplate(), params);
+  await client.transactionalEmails.sendTransacEmail({
     sender,
-    to: [{ email: to }],
+    to: [{ email }],
     subject,
-    textContent: text,
+    textContent: `${subject}\n\nHello ${params.username},\n\n${intro}\nThis code expires in ${params.expiry_label}.\n\n${securityNote}\n\nNever share this code with anyone.`,
     htmlContent: html,
   });
 }
 
-function getHostedTemplateId(envName) {
-  const raw = String(process.env[envName] ?? "").trim();
-  const id = Number(raw);
-  return Number.isInteger(id) && id > 0 ? id : null;
-}
-
 export async function sendPasswordResetOtp({ email, otp, username, purpose = "reset" }) {
-  const isPasswordChange = purpose === "change";
-  const codeLabel = isPasswordChange ? "password change code" : "reset code";
-  const subject = `Your WaterWise ${codeLabel} is ${otp}`;
-  // Signed-in password changes may use a dedicated hosted template; otherwise
-  // they fall back to the password-reset hosted template. The dashboard subject
-  // and preview text are used as-is (no code override) so they stay editable in Brevo.
-  const templateId = isPasswordChange
-    ? (getHostedTemplateId("BREVO_TEMPLATE_PASSWORD_CHANGE") ?? getHostedTemplateId("BREVO_TEMPLATE_PASSWORD_RESET"))
-    : getHostedTemplateId("BREVO_TEMPLATE_PASSWORD_RESET");
-  const params = {
-    username: String(username || "WaterWise user"),
-    otp_code: String(otp),
-    year: String(new Date().getFullYear()),
-    // Labels for the shared change-flow template (consumerEmailChangeOtp.brevo.html).
-    eyebrow: isPasswordChange ? "Password Change" : undefined,
-    heading: isPasswordChange ? "Your password change code" : undefined,
-    code_label: isPasswordChange ? "password change code" : undefined,
-    intro: isPasswordChange
-      ? "Use the verification code below to change your WaterWise account password. This code expires in <strong>5 minutes</strong>."
-      : undefined,
-    security_note: isPasswordChange
+  const changing = purpose === "change";
+  return sendOtpEmail({
+    email, otp, username: username || "WaterWise user",
+    eyebrow: changing ? "Password Change" : "Password Reset",
+    heading: changing ? "Your password change code" : "Your password reset code",
+    codeLabel: changing ? "password change code" : "reset code",
+    intro: changing
+      ? "Use the verification code below to change your WaterWise account password."
+      : "Use the verification code below to reset your WaterWise password.",
+    securityNote: changing
       ? "If you did not request a password change, secure your account immediately. Your password will not change unless you enter this code."
-      : undefined,
-  };
-
-  if (templateId) {
-    await sendTransactionalEmail({
-      to: email,
-      templateId,
-      params,
-    });
-    return;
-  }
-
-  const template = await loadTemplate(isPasswordChange ? "consumerEmailChangeOtp.brevo.html" : "passwordResetOtp.brevo.html");
-  const html = renderTemplate(template, {
-    username: escapeHtml(params.username),
-    otp_code: escapeHtml(params.otp_code),
-    year: params.year,
-    eyebrow: params.eyebrow,
-    heading: params.heading,
-    code_label: params.code_label,
-    intro: params.intro,
-    security_note: params.security_note,
-  });
-
-  await sendTransactionalEmail({
-    to: email,
-    subject,
-    text: isPasswordChange
-      ? `Your WaterWise password change code is ${otp}\n\nHello ${username || "WaterWise user"},\n\nUse this code to change your account password. It expires in 5 minutes. If you did not request this change, secure your account immediately.`
-      : `Your WaterWise reset code is ${otp}\n\nHello ${username || "WaterWise user"},\n\nThis code expires in 5 minutes. If you did not request a password reset, you can ignore this email.`,
-    html,
+      : "If you did not request a password reset, you can safely ignore this email. Your password will not change.",
   });
 }
 
 export async function sendAdminLoginOtp({ email, otp, username }) {
-  const templateId = getHostedTemplateId("BREVO_TEMPLATE_ADMIN_LOGIN");
-  if (templateId) {
-    await sendTransactionalEmail({
-      to: email,
-      templateId,
-      params: {
-        username: String(username || "Administrator"),
-        otp_code: String(otp),
-        year: String(new Date().getFullYear()),
-      },
-    });
-    return;
-  }
-
-  const safeUsername = String(username || "Administrator").replace(
-    /[&<>"']/g,
-    (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character],
-  );
-
-  await sendTransactionalEmail({
-    to: email,
-    subject: `Your WaterWise admin sign-in code is ${otp}`,
-    text: `Your WaterWise admin sign-in code is ${otp}\n\nHello ${username || "Administrator"},\n\nThis code expires in 5 minutes. If you did not try to sign in, change your password immediately.`,
-    html: `
-      <div style="font-family:Arial,sans-serif;line-height:1.6;color:#0f172a;max-width:560px;margin:auto">
-        <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">Your WaterWise admin sign-in code is ${otp} — expires in 5 minutes.&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;</div>
-        <h1 style="color:#075985">Admin sign-in verification</h1>
-        <p>Hello ${safeUsername},</p>
-        <p>Enter this verification code to finish signing in to the WaterWise admin portal. It expires in 5 minutes.</p>
-        <p style="margin:28px 0;font-size:32px;letter-spacing:8px;font-weight:bold;color:#075985">${otp}</p>
-        <p>If you did not try to sign in, change your password immediately.</p>
-      </div>
-    `,
+  return sendOtpEmail({
+    email, otp, username: username || "Administrator",
+    eyebrow: "Admin Sign-In",
+    heading: "Admin sign-in verification",
+    codeLabel: "admin sign-in code",
+    intro: "Enter this verification code to finish signing in to the WaterWise admin portal.",
+    securityNote: "If you did not try to sign in, change your password immediately and secure your administrator account.",
   });
 }
 
 export async function sendStaffActionOtp({ email, otp, username, actionLabel }) {
-  const templateId = getHostedTemplateId("BREVO_TEMPLATE_STAFF_ACTION");
-  if (templateId) {
-    await sendTransactionalEmail({
-      to: email,
-      templateId,
-      params: {
-        username: String(username || "Super Administrator"),
-        action_label: String(actionLabel || "manage a staff account"),
-        otp_code: String(otp),
-        year: String(new Date().getFullYear()),
-      },
-    });
-    return;
-  }
-
-  const safeUsername = String(username || "Super Administrator").replace(
-    /[&<>"']/g,
-    (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character],
-  );
-  const safeAction = String(actionLabel || "manage a staff account").replace(/[&<>"']/g, "");
-  await sendTransactionalEmail({
-    to: email,
-    subject: `Your WaterWise staff action code is ${otp}`,
-    text: `Your WaterWise staff action code is ${otp}\n\nHello ${username || "Super Administrator"},\n\nUse this code to ${actionLabel}. It expires in 5 minutes and can authorize only this staff action.`,
-    html: `<div style="font-family:Arial,sans-serif;line-height:1.6;color:#0f172a;max-width:560px;margin:auto"><div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">Your WaterWise staff action code is ${otp} — expires in 5 minutes.&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;</div><h1 style="color:#075985">Confirm staff management action</h1><p>Hello ${safeUsername},</p><p>Enter this code to ${safeAction}. It expires in 5 minutes.</p><p style="margin:28px 0;font-size:32px;letter-spacing:8px;font-weight:bold;color:#075985">${otp}</p><p>If you did not request this action, secure your Super Admin account immediately.</p></div>`,
+  return sendOtpEmail({
+    email, otp, username: username || "Super Administrator",
+    eyebrow: "Staff Management",
+    heading: "Confirm staff management action",
+    codeLabel: "staff action code",
+    intro: `Use this verification code to ${actionLabel || "manage a staff account"}. This code can authorize only this action.`,
+    securityNote: "If you did not request this action, secure your Super Admin account immediately and contact your system administrator.",
   });
 }
 
 export async function sendConsumerPasswordChangeOtp({ email, otp, username, consumerName }) {
-  const templateId = getHostedTemplateId("BREVO_TEMPLATE_CONSUMER_PASSWORD");
-  if (templateId) {
-    await sendTransactionalEmail({
-      to: email,
-      templateId,
-      // Label params included because template ID 4 is shared with the
-      // signed-in password-change flow, which renders its own labels.
-      params: {
-        username: String(username || "Administrator"),
-        consumer_name: String(consumerName || "the resident"),
-        otp_code: String(otp),
-        year: String(new Date().getFullYear()),
-        eyebrow: "Resident Password",
-        heading: "Confirm resident password change",
-        code_label: "resident password change code",
-        intro: `Enter this code to change the password for ${escapeHtml(consumerName || "the resident")}. It expires in <strong>5 minutes</strong>.`,
-        security_note: "If you did not request this action, secure your administrator account immediately.",
-      },
-    });
-    return;
-  }
-
-  // NOTE: the module-level escapeHtml() is used on purpose. A local
-  // `const escapeHtml` used to be declared further down in this function,
-  // which shadowed the module-level one and left it in the temporal dead zone
-  // for the hosted-template branch above (TDZ: "Cannot access 'escapeHtml'
-  // before initialization").
-  const safeUsername = escapeHtml(username || "Administrator");
-  const safeConsumerName = escapeHtml(consumerName || "the resident");
-  await sendTransactionalEmail({
-    to: email,
-    subject: `Your resident password change code is ${otp}`,
-    text: `Your resident password change code is ${otp}\n\nHello ${username || "Administrator"},\n\nUse this code to change ${consumerName || "the resident"}'s password. It expires in 5 minutes and can authorize only this resident password change.`,
-    html: `<div style="font-family:Arial,sans-serif;line-height:1.6;color:#0f172a;max-width:560px;margin:auto"><div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">Your resident password change code is ${otp} — expires in 5 minutes.&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;</div><h1 style="color:#075985">Confirm resident password change</h1><p>Hello ${safeUsername},</p><p>Enter this code to change the password for <strong>${safeConsumerName}</strong>. It expires in 5 minutes.</p><p style="margin:28px 0;font-size:32px;letter-spacing:8px;font-weight:bold;color:#075985">${otp}</p><p>If you did not request this action, secure your administrator account immediately.</p></div>`,
+  return sendOtpEmail({
+    email, otp, username: username || "Administrator",
+    eyebrow: "Resident Password",
+    heading: "Confirm resident password change",
+    codeLabel: "resident password change code",
+    intro: `Enter this code to change the password for ${consumerName || "the resident"}. This code can authorize only this resident password change.`,
+    securityNote: "If you did not request this action, secure your administrator account immediately.",
   });
 }
 
 export async function sendConsumerEmailChangeOtp({ email, otp, username }) {
-  const params = {
-    username: String(username || "WaterWise resident"),
-    otp_code: String(otp),
-    year: String(new Date().getFullYear()),
+  return sendOtpEmail({
+    email, otp, username: username || "WaterWise resident",
     eyebrow: "Email Change",
     heading: "Verify your email change",
-    code_label: "email change code",
-    intro: "Enter this code in WaterWise to confirm access to your current email. This code expires in <strong>5 minutes</strong>.",
-    security_note: "If you did not request this change, you can safely ignore this email.",
-  };
-  const templateId = getHostedTemplateId("BREVO_TEMPLATE_EMAIL_CHANGE");
-  if (templateId) {
-    await sendTransactionalEmail({
-      to: email,
-      templateId,
-      params,
-    });
-    return;
-  }
-
-  const template = await loadTemplate("consumerEmailChangeOtp.brevo.html");
-  const html = renderTemplate(template, {
-    ...params,
-    username: escapeHtml(params.username),
-    otp_code: escapeHtml(params.otp_code),
-  });
-
-  await sendTransactionalEmail({
-    to: email,
-    subject: `Your WaterWise email change code is ${otp}`,
-    text: `Your WaterWise email change code is ${otp}\n\nHello ${username || "WaterWise resident"},\n\nEnter this code in WaterWise to confirm access to your current email. It expires in 5 minutes. If you did not request this change, you can ignore this email.`,
-    html,
+    codeLabel: "email change code",
+    intro: "Enter this code in WaterWise to confirm access to your current email.",
+    securityNote: "If you did not request this change, you can safely ignore this email.",
   });
 }

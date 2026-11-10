@@ -88,6 +88,14 @@ Default absolute windows are 90 days for Residents, 7 days for Meter Readers, 1 
 
 Routes are role-guarded in `App.jsx`. Page modules are lazy-loaded through `src/routeModules.js` to reduce the initial bundle.
 
+Admin/Super Admin Analytics includes `AiStatusNotice`, which uses the existing toast
+provider to report AI usage-limit recovery or a failed scheduled update. It checks
+the uncached AI status endpoint on entry, on foreground/online return, on data
+refresh, and once per minute while the page is visible. The notification ID is
+remembered per account in session storage to prevent duplicate toasts across chart
+mounts/navigation. A failed status request does not block consumption charts or
+saved AI results. These notices are not shown in the Resident portal.
+
 ## PWA installation
 
 `vite-plugin-pwa` generates the manifest and injects the precache list into `src/sw.js`.
@@ -110,6 +118,12 @@ Routes are role-guarded in `App.jsx`. Page modules are lazy-loaded through `src/
 Offline app-shell access does not mean every server function works offline. Reads and writes that require the API need connectivity.
 
 Meter readings are the supported offline data-entry workflow. Pending readings are stored locally by `src/services/offlineMeterReadings.js` and synchronized after connectivity returns. The queued record retains its captured reading data; the backend remains responsible for validating the submitted billing period.
+
+Reading and meter-incident inputs accept whole numbers only, including offline
+entry and correction. Decimal average values may remain as reference information,
+while the applied estimate and final cubic used are rounded to whole m³ by the
+backend. Existing queued records are retained; a decimal reading rejected during
+sync must be corrected through the offline queue rather than silently rounded.
 
 ## Push notifications
 

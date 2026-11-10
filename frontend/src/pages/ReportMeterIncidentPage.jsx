@@ -35,6 +35,7 @@ import {
   logMeterIncident,
 } from "../services/meterIncidentAPI";
 import { TIER_DEFAULTS, breakdownTieredBill, computeTieredBill } from "../utils/waterBill";
+import { isWholeMeterValue } from "../utils/meterReadingPolicy";
 
 const requestMessage = (error, fallback) =>
   error?.response?.data?.message ?? error.message ?? fallback;
@@ -79,9 +80,6 @@ const receiptFromContext = (context) => context.currentMonthReceipt ?? {
   currentReading: Number(context.latestPresentReading ?? 0),
   consumption: Number(context.latestConsumption ?? 0),
 };
-
-// Same filter as Record Meter Reading: digits with up to two decimal places.
-const acceptsDecimal = (value) => /^\d*(\.\d{0,2})?$/.test(value);
 
 const INCIDENT_STATUS_LABELS = {
   pending: "Not applied",
@@ -256,7 +254,7 @@ export default function ReportMeterIncidentPage() {
   const sameDayCarry = Number.isFinite(Number(form.oldFinalReading)) &&
     Number(form.oldFinalReading) > latestReading
     ? Number(form.oldFinalReading) - latestReading
-    : previousConsumption;
+    : Math.round(previousConsumption);
   const sameDayMeterUsage = sameDayHasValue
     ? Number((sameDayCurrent - sameDayBaseline).toFixed(2))
     : 0;
@@ -497,9 +495,8 @@ export default function ReportMeterIncidentPage() {
     setForm((current) => ({ ...current, [field]: value }));
   };
 
-  const updateDecimalForm = (field) => (event) => {
+  const updateWholeReadingForm = (field) => (event) => {
     const { value } = event.target;
-    if (!acceptsDecimal(value)) return;
     setForm((current) => ({ ...current, [field]: value }));
   };
 
@@ -531,6 +528,12 @@ export default function ReportMeterIncidentPage() {
       toast.error("Resident required", "Select the resident whose meter changed.");
       return;
     }
+    if (!isWholeMeterValue(baselineValue) ||
+        (form.oldFinalReading !== "" && !isWholeMeterValue(form.oldFinalReading)) ||
+        (lastRecorded != null && !isWholeMeterValue(lastRecorded))) {
+      toast.error("Whole-number readings required", "Meter readings and baselines must be whole numbers. Ask the office to review any historical decimal reading.");
+      return;
+    }
     if (carried != null && !Number.isFinite(carried)) {
       toast.error(
         "Invalid closing reading",
@@ -546,7 +549,7 @@ export default function ReportMeterIncidentPage() {
         );
         return;
       }
-      if (sameDayReading === "" || !Number.isFinite(Number(sameDayReading))) {
+      if (!isWholeMeterValue(sameDayReading)) {
         toast.error(
           "New meter reading required",
           "Enter the new meter reading before recording same-day consumption.",
@@ -1041,8 +1044,8 @@ export default function ReportMeterIncidentPage() {
                   Old meter closing reading
                   <input
                     className="ww-field mt-2 p-3 font-mono tabular-nums"
-                    inputMode="decimal"
-                    onChange={updateDecimalForm("oldFinalReading")}
+                    inputMode="numeric" pattern="[0-9]*" title="Enter whole numbers only (no decimals)."
+                    onChange={updateWholeReadingForm("oldFinalReading")}
                     placeholder="e.g. 470"
                     type="text"
                     value={form.oldFinalReading}
@@ -1072,7 +1075,7 @@ export default function ReportMeterIncidentPage() {
               </label>
               <label className="block text-sm font-bold text-slate-700">
                 New meter baseline
-                <input className="ww-field mt-2 p-3 font-mono tabular-nums" inputMode="decimal" onChange={updateDecimalForm("newBaseline")} placeholder="0" type="text" value={form.newBaseline} />
+                <input className="ww-field mt-2 p-3 font-mono tabular-nums" inputMode="numeric" pattern="[0-9]*" title="Enter whole numbers only (no decimals)." onChange={updateWholeReadingForm("newBaseline")} placeholder="0" type="text" value={form.newBaseline} />
                 <span className="mt-1.5 block text-xs font-medium leading-5 text-slate-500">
                   The first value printed on the new meter. Use 0 when it starts at zero.
                 </span>
@@ -1113,9 +1116,9 @@ export default function ReportMeterIncidentPage() {
                     <input
                       autoFocus
                       className="ww-field mt-2 p-3 font-mono tabular-nums"
-                      inputMode="decimal"
+                      inputMode="numeric" pattern="[0-9]*" title="Enter whole numbers only (no decimals)."
                       onChange={(event) => {
-                        if (acceptsDecimal(event.target.value)) setSameDayReading(event.target.value);
+                        setSameDayReading(event.target.value);
                       }}
                       placeholder="Type meter value"
                       required

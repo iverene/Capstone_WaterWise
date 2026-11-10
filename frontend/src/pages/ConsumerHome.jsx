@@ -210,11 +210,11 @@ export default function ConsumerHome() {
             ? undefined
             : usageDifference === 0
               ? latestMonth ? `${latestMonth} · No change` : "No change"
-              : `${latestMonth ? `${latestMonth} · ` : ""}${Math.abs(usageDifference).toFixed(1)} m³ ${usageDifference > 0 ? "higher" : "lower"}`}
+              : `${latestMonth ? `${latestMonth} · ` : ""}${Math.abs(usageDifference).toLocaleString()} m³ ${usageDifference > 0 ? "higher" : "lower"}`}
           trendDirection={usageDifference > 0 ? "up" : usageDifference < 0 ? "down" : "neutral"}
           trendTone={usageDifference > 0 ? "warning" : usageDifference < 0 ? "positive" : "neutral"}
           unit="m³"
-          value={home.reading.latestUsage.toFixed(1)}
+          value={home.reading.latestUsage.toLocaleString()}
         />
         <KPI
           animateValue
@@ -225,7 +225,7 @@ export default function ConsumerHome() {
           icon={Gauge}
           title="Current Meter Reading"
           unit="m³"
-          value={home.reading.currentReading.toFixed(1)}
+          value={home.reading.currentReading.toLocaleString()}
         />
       </section>
 

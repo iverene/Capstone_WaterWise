@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Gauge } from "lucide-react";
 import Dropdown from "./Dropdown";
+import { isWholeMeterValue } from "../utils/meterReadingPolicy";
 
 const emptyReading = { consumerNo: "", consumerName: "", purok: "", previousReading: "", currentReading: "", readingDate: "", status: "Recorded" };
 
@@ -34,7 +35,9 @@ function MeterReadingFormFields({ onSave, selectedReading, onCancel }) {
     if (!formData.consumerName.trim()) nextErrors.consumerName = "Enter the resident name.";
     if (!formData.purok) nextErrors.purok = "Select the resident's purok.";
     if (formData.previousReading === "") nextErrors.previousReading = "Enter the previous meter value.";
+    else if (!isWholeMeterValue(formData.previousReading)) nextErrors.previousReading = "Enter a non-negative whole reading (no decimals).";
     if (formData.currentReading === "") nextErrors.currentReading = "Enter the current meter value.";
+    else if (!isWholeMeterValue(formData.currentReading)) nextErrors.currentReading = "Enter a non-negative whole reading (no decimals).";
     else if (hasLowReading) nextErrors.currentReading = "The current value cannot be below the previous reading.";
     if (!formData.readingDate) nextErrors.readingDate = "Select the reading date.";
     setErrors(nextErrors);
@@ -63,8 +66,8 @@ function MeterReadingFormFields({ onSave, selectedReading, onCancel }) {
         <div><label className={labelClass} htmlFor="consumerName">Resident name</label><input {...fieldA11y("consumerName")} className={fieldClass("consumerName")} id="consumerName" name="consumerName" onChange={handleChange} value={formData.consumerName} />{error("consumerName")}</div>
         <div><label className={labelClass} htmlFor="purok">Purok</label><Dropdown ariaDescribedBy={fieldA11y("purok")["aria-describedby"]} ariaInvalid={fieldA11y("purok")["aria-invalid"]} ariaLabel="Select purok" className="mt-2" id="purok" name="purok" onValueChange={(value) => handleChange({ target: { name: "purok", value } })} options={[1, 2, 3, 4, 5, 6].map((number) => ({ label: `Purok ${number}`, value: `Purok ${number}` }))} placeholder="Select purok" value={formData.purok} />{error("purok")}</div>
         <div><label className={labelClass} htmlFor="readingDate">Reading date</label><input {...fieldA11y("readingDate")} className={fieldClass("readingDate")} id="readingDate" name="readingDate" onChange={handleChange} type="date" value={formData.readingDate} />{error("readingDate")}</div>
-        <div><label className={labelClass} htmlFor="previousReading">Previous reading (m³)</label><input {...fieldA11y("previousReading")} className={`${fieldClass("previousReading")} font-mono tabular-nums`} id="previousReading" inputMode="decimal" min="0" name="previousReading" onChange={handleChange} step="0.01" type="number" value={formData.previousReading} />{error("previousReading")}</div>
-        <div><label className={labelClass} htmlFor="currentReading">Current reading (m³)</label><input {...fieldA11y("currentReading")} className={`${fieldClass("currentReading")} font-mono tabular-nums`} id="currentReading" inputMode="decimal" min="0" name="currentReading" onChange={handleChange} step="0.01" type="number" value={formData.currentReading} />{error("currentReading")}</div>
+        <div><label className={labelClass} htmlFor="previousReading">Previous reading (m³)</label><input {...fieldA11y("previousReading")} className={`${fieldClass("previousReading")} font-mono tabular-nums`} id="previousReading" inputMode="numeric" min="0" name="previousReading" onChange={handleChange} step="1" type="number" value={formData.previousReading} />{error("previousReading")}</div>
+        <div><label className={labelClass} htmlFor="currentReading">Current reading (m³)</label><input {...fieldA11y("currentReading")} className={`${fieldClass("currentReading")} font-mono tabular-nums`} id="currentReading" inputMode="numeric" min="0" name="currentReading" onChange={handleChange} step="1" type="number" value={formData.currentReading} />{error("currentReading")}</div>
 
         <div className={`rounded-2xl border p-4 sm:col-span-2 ${hasLowReading ? "border-red-200 bg-red-50" : "border-water-200 bg-water-50"}`}>
           <div className="flex items-start gap-3">{hasLowReading ? <AlertTriangle aria-hidden="true" className="mt-0.5 h-5 w-5 text-red-700" /> : <CheckCircle2 aria-hidden="true" className="mt-0.5 h-5 w-5 text-water-700" />}<div><p className={`font-bold ${hasLowReading ? "text-red-800" : "text-navy-900"}`}>Calculated water use</p><p className="mt-1 font-mono text-2xl font-extrabold tabular-nums">{consumption.toLocaleString()} m³</p><p className="mt-1 text-sm text-slate-600">Current reading minus the previous recorded value.</p></div></div>

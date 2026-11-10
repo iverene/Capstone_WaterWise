@@ -27,9 +27,6 @@ const number = (value) => Number(value ?? 0);
 const requestMessage = (error, fallback) =>
   error?.response?.data?.message ?? error.message ?? fallback;
 
-// Same filter as Record Meter Reading: digits with up to two decimal places.
-const acceptsDecimal = (value) => /^\d*(\.\d{0,2})?$/.test(value);
-
 const emptyCorrectionForm = () => ({
   oldFinalReading: "",
   newMeterSerial: "",
@@ -223,9 +220,8 @@ export default function MeterIncidentsPage() {
     }));
   };
 
-  const updateCorrectionDecimalField = (field) => (event) => {
+  const updateCorrectionWholeReadingField = (field) => (event) => {
     const { value } = event.target;
-    if (!acceptsDecimal(value)) return;
     setCorrectionForm((current) => ({
       ...current,
       [field]: value,
@@ -242,16 +238,16 @@ export default function MeterIncidentsPage() {
         : Number(correctionForm.oldFinalReading);
     if (
       closingReading != null &&
-      (!Number.isFinite(closingReading) || closingReading < 0)
+      (!Number.isSafeInteger(closingReading) || closingReading < 0)
     ) {
-      setCorrectionError("Enter a valid old meter closing reading.");
+      setCorrectionError("Enter a non-negative whole old meter closing reading (no decimals).");
       return;
     }
 
     const baseline =
       correctionForm.newBaseline === "" ? 0 : Number(correctionForm.newBaseline);
-    if (!Number.isFinite(baseline) || baseline < 0) {
-      setCorrectionError("Enter a non-negative new meter baseline.");
+    if (!Number.isSafeInteger(baseline) || baseline < 0) {
+      setCorrectionError("Enter a non-negative whole new meter baseline (no decimals).");
       return;
     }
 
@@ -471,8 +467,8 @@ export default function MeterIncidentsPage() {
                 Old meter closing reading
                 <input
                   className="ww-field mt-2 p-3 font-mono tabular-nums"
-                  inputMode="decimal"
-                  onChange={updateCorrectionDecimalField("oldFinalReading")}
+                  inputMode="numeric" pattern="[0-9]*" title="Enter whole numbers only (no decimals)."
+                  onChange={updateCorrectionWholeReadingField("oldFinalReading")}
                   placeholder="Optional"
                   type="text"
                   value={correctionForm.oldFinalReading}
@@ -498,8 +494,8 @@ export default function MeterIncidentsPage() {
                 New meter baseline
                 <input
                   className="ww-field mt-2 p-3 font-mono tabular-nums"
-                  inputMode="decimal"
-                  onChange={updateCorrectionDecimalField("newBaseline")}
+                  inputMode="numeric" pattern="[0-9]*" title="Enter whole numbers only (no decimals)."
+                  onChange={updateCorrectionWholeReadingField("newBaseline")}
                   placeholder="0"
                   type="text"
                   value={correctionForm.newBaseline}

@@ -1,6 +1,7 @@
 import { getPersistentMeterReaderUser, getStoredAccount } from "./authToken";
 import { createMeterReading } from "./meterReadingAPI";
 import { createMeterIncidentRequestKey, logMeterIncident } from "./meterIncidentAPI";
+import { isWholeMeterValue, validateWholeReadingPayload, validateWholeIncidentPayload } from "../utils/meterReadingPolicy";
 
 const DATABASE_NAME = "waterwise-meter-reader";
 const DATABASE_VERSION = 2;
@@ -87,6 +88,7 @@ export async function getCachedIncidentContexts() {
 }
 
 export async function queueMeterReading(payload) {
+  validateWholeReadingPayload(payload);
   const record = { ...payload, accountScope: accountScope(), queuedAt: Date.now(), status: "pending", syncError: null };
   await withStore(OUTBOX_STORE, "readwrite", (store) => requestResult(store.put(record)));
   return record;
@@ -145,20 +147,22 @@ export async function retryPendingMeterReading(idempotencyKey, updates = {}) {
   for (const field of ["currentReading", "initialPreviousReading"]) {
     if (updates[field] === undefined) continue;
     const value = Number(updates[field]);
-    if (String(updates[field]).trim() === "" || !Number.isFinite(value) || value < 0) {
-      throw new Error("Enter a valid non-negative meter value.");
+    if (!isWholeMeterValue(updates[field])) {
+      throw new Error("Enter a non-negative whole meter value (no decimals).");
     }
     revised[field] = value;
   }
   if (revised.initialPreviousReading != null && revised.currentReading < revised.initialPreviousReading) {
     throw new Error("Current reading cannot be lower than the initial previous reading.");
   }
+  validateWholeReadingPayload(revised);
   await withStore(OUTBOX_STORE, "readwrite", store => requestResult(store.put({ ...revised, status: "pending", syncError: null })));
   window.dispatchEvent(new Event("waterwise:offline-queue-changed"));
   return syncPendingMeterReadings();
 }
 
 export async function queueMeterIncident(payload) {
+  validateWholeIncidentPayload(payload);
   const record = {
     ...payload,
     idempotencyKey: payload.idempotencyKey || createMeterIncidentRequestKey(),
