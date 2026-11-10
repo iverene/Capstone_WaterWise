@@ -16,9 +16,63 @@ import {
 
 const pendingPredictions = new Map();
 
-const toNumber = (value) => {
-  const number = Number(value);
-  return Number.isFinite(number) ? number : 0;
+const isPlainObject = (value) =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+const normalizePrediction = (result, purok) => {
+  if (!isPlainObject(result) || !Object.hasOwn(result, "predictedConsumption")) {
+    throw new Error("Gemini prediction is missing predictedConsumption.");
+  }
+  if (typeof result.predictedConsumption !== "number" ||
+      !Number.isFinite(result.predictedConsumption) ||
+      result.predictedConsumption < 0) {
+    throw new Error("Gemini predictedConsumption must be a non-negative number.");
+  }
+  if (purok && result.purok != null && result.purok !== purok) {
+    throw new Error("Gemini prediction returned an unexpected purok.");
+  }
+  return {
+    ...(purok ? { purok } : {}),
+    predictedConsumption: result.predictedConsumption,
+  };
+};
+
+const normalizePredictionList = (result, expectedPuroks = null) => {
+  if (!Array.isArray(result)) {
+    throw new Error("Gemini purok prediction must return an array.");
+  }
+  const normalized = result.map((item) => {
+    if (!isPlainObject(item) || typeof item.purok !== "string" || !item.purok.trim()) {
+      throw new Error("Gemini purok prediction contains an invalid purok.");
+    }
+    return normalizePrediction(item, item.purok);
+  });
+  const names = normalized.map((item) => item.purok);
+  if (new Set(names).size !== names.length) {
+    throw new Error("Gemini purok prediction contains duplicate puroks.");
+  }
+  if (expectedPuroks) {
+    const expected = [...new Set(expectedPuroks)];
+    const expectedSet = new Set(expected);
+    if (expected.length !== expectedPuroks.length ||
+        names.length !== expected.length ||
+        names.some((name) => !expectedSet.has(name))) {
+      throw new Error("Gemini purok prediction must return exactly one result for every requested purok.");
+    }
+    const byPurok = new Map(normalized.map((item) => [item.purok, item]));
+    return expected.map((purok) => byPurok.get(purok));
+  }
+  return normalized;
+};
+
+const normalizeStoredPrediction = (value, { scope, purok = null }) => {
+  try {
+    return scope === "all-puroks"
+      ? normalizePredictionList(value)
+      : normalizePrediction(value, purok);
+  } catch {
+    return null;
+  }
 };
 
 const parseGeminiJson = (responseText) => {
@@ -39,7 +93,8 @@ const parseGeminiJson = (responseText) => {
   }
 };
 
-const generatePrediction = (prompt) => generateGeminiContent(prompt, parseGeminiJson);
+const generatePrediction = (prompt, validate) =>
+  generateGeminiContent(prompt, (responseText) => validate(parseGeminiJson(responseText)));
 
 const singlePredictionPrompt = ({ historical, period, purok }) => `
 You are a water demand forecasting AI.
@@ -69,33 +124,21 @@ Return only a valid JSON array without Markdown or explanations:
 [{"purok":"Purok 1","predictedConsumption":0}]
 `;
 
-const normalizePrediction = (result, purok) => ({
-  ...(purok ? { purok } : {}),
-  predictedConsumption: Math.max(0, toNumber(result.predictedConsumption)),
-});
-
 const generateSinglePrediction = async ({ historical, period, purok }) => {
-  if (historical.length === 0) return normalizePrediction({}, purok);
+  if (historical.length === 0) return normalizePrediction({ predictedConsumption: 0 }, purok);
 
-  const result = await generatePrediction(
-    singlePredictionPrompt({ historical, period, purok })
+  return generatePrediction(
+    singlePredictionPrompt({ historical, period, purok }),
+    (result) => normalizePrediction(result, purok),
   );
-
-  return normalizePrediction(result, purok);
 };
 
 const generatePurokListPrediction = async ({ historical, period }) => {
   if (historical.length === 0) return [];
 
-  const result = await generatePrediction(allPuroksPrompt({ historical, period }));
-  if (!Array.isArray(result)) {
-    throw new Error(`Gemini ${period} purok prediction must return an array.`);
-  }
-
-  const resultMap = new Map(result.map((item) => [item.purok, item]));
-
-  return historical.map(({ purok }) =>
-    normalizePrediction(resultMap.get(purok) ?? {}, purok)
+  return generatePrediction(
+    allPuroksPrompt({ historical, period }),
+    (result) => normalizePredictionList(result, historical.map(({ purok }) => purok)),
   );
 };
 
@@ -109,7 +152,10 @@ const getOrGeneratePrediction = async (
     sourceVersion.signature,
   );
 
-  if (storedPrediction !== null) return storedPrediction;
+  const validStoredPrediction = storedPrediction === null
+    ? null
+    : normalizeStoredPrediction(storedPrediction, { scope, purok });
+  if (validStoredPrediction !== null) return validStoredPrediction;
 
   const pendingKey = `${cacheKey}:${sourceVersion.signature}`;
   if (pendingPredictions.has(pendingKey)) {
@@ -237,20 +283,23 @@ export const generateAllPredictionsService = async () => {
   return { overallMonthly, overallYearly, allPuroksMonthly, allPuroksYearly };
 };
 
+const readStoredPrediction = async (cacheKey, options) =>
+  normalizeStoredPrediction(await getLatestStoredPrediction(cacheKey), options);
+
 export const readOverallMonthlyPrediction = () =>
-  getLatestStoredPrediction("overall:monthly");
+  readStoredPrediction("overall:monthly", { scope: "overall" });
 
 export const readOverallYearlyPrediction = () =>
-  getLatestStoredPrediction("overall:yearly");
+  readStoredPrediction("overall:yearly", { scope: "overall" });
 
 export const readPerPurokMonthlyPrediction = (purok) =>
-  getLatestStoredPrediction(`purok:monthly:${purok}`);
+  readStoredPrediction(`purok:monthly:${purok}`, { scope: "purok", purok });
 
 export const readPerPurokYearlyPrediction = (purok) =>
-  getLatestStoredPrediction(`purok:yearly:${purok}`);
+  readStoredPrediction(`purok:yearly:${purok}`, { scope: "purok", purok });
 
 export const readAllPuroksMonthlyPrediction = () =>
-  getLatestStoredPrediction("all-puroks:monthly");
+  readStoredPrediction("all-puroks:monthly", { scope: "all-puroks" });
 
 export const readAllPuroksYearlyPrediction = () =>
-  getLatestStoredPrediction("all-puroks:yearly");
+  readStoredPrediction("all-puroks:yearly", { scope: "all-puroks" });

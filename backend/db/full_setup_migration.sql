@@ -1171,6 +1171,97 @@ ON ai_consumption_cache (result_type, scope, result_period);
 CREATE INDEX IF NOT EXISTS idx_ai_consumption_cache_latest_consumption
 ON ai_consumption_cache (latest_consumption_id);
 
+
+-- 14. DISTRIBUTED SCHEDULER LEASES
+-- PostgreSQL remains available as the scheduler coordinator when Redis is down.
+CREATE TABLE IF NOT EXISTS scheduler_leases (
+    lease_key VARCHAR(120) PRIMARY KEY,
+    lease_token UUID NOT NULL,
+    acquired_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    lease_expires_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
+CREATE INDEX IF NOT EXISTS idx_scheduler_leases_expiry
+ON scheduler_leases (lease_expires_at);
+
+CREATE OR REPLACE FUNCTION acquire_scheduler_lease(
+    p_lease_key TEXT,
+    p_lease_token UUID,
+    p_ttl_seconds INTEGER
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    acquired BOOLEAN := false;
+BEGIN
+    IF p_lease_key IS NULL OR p_lease_key !~ '^[a-z0-9:_-]{1,120}$' THEN
+        RAISE EXCEPTION 'Invalid scheduler lease key';
+    END IF;
+    IF p_lease_token IS NULL THEN
+        RAISE EXCEPTION 'Scheduler lease token is required';
+    END IF;
+    IF p_ttl_seconds IS NULL OR p_ttl_seconds NOT BETWEEN 60 AND 14400 THEN
+        RAISE EXCEPTION 'Scheduler lease duration must be between 60 and 14400 seconds';
+    END IF;
+
+    INSERT INTO scheduler_leases (
+        lease_key, lease_token, acquired_at, lease_expires_at, updated_at
+    ) VALUES (
+        p_lease_key,
+        p_lease_token,
+        clock_timestamp(),
+        clock_timestamp() + make_interval(secs => p_ttl_seconds),
+        clock_timestamp()
+    )
+    ON CONFLICT (lease_key) DO UPDATE
+    SET lease_token = EXCLUDED.lease_token,
+        acquired_at = EXCLUDED.acquired_at,
+        lease_expires_at = EXCLUDED.lease_expires_at,
+        updated_at = EXCLUDED.updated_at
+    WHERE scheduler_leases.lease_expires_at <= clock_timestamp()
+    RETURNING true INTO acquired;
+
+    RETURN COALESCE(acquired, false);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION release_scheduler_lease(
+    p_lease_key TEXT,
+    p_lease_token UUID
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    released BOOLEAN := false;
+BEGIN
+    IF p_lease_key IS NULL OR p_lease_token IS NULL THEN
+        RETURN false;
+    END IF;
+
+    DELETE FROM scheduler_leases
+    WHERE lease_key = p_lease_key
+      AND lease_token = p_lease_token
+    RETURNING true INTO released;
+
+    RETURN COALESCE(released, false);
+END;
+$$;
+
+ALTER TABLE public.scheduler_leases ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.scheduler_leases FROM anon, authenticated;
+REVOKE ALL ON FUNCTION acquire_scheduler_lease(TEXT, UUID, INTEGER) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION release_scheduler_lease(TEXT, UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION acquire_scheduler_lease(TEXT, UUID, INTEGER) TO service_role;
+GRANT EXECUTE ON FUNCTION release_scheduler_lease(TEXT, UUID) TO service_role;
+
+
 -- Trusted browsers can skip admin login OTP until their role-specific expiry.
 -- Only a SHA-256 hash of the random browser token is stored.
 CREATE TABLE IF NOT EXISTS admin_trusted_devices (
@@ -1198,7 +1289,10 @@ CREATE TABLE IF NOT EXISTS password_reset_request_limits (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE OR REPLACE FUNCTION reserve_password_reset_otp_request(p_request_key TEXT)
+CREATE OR REPLACE FUNCTION reserve_password_reset_otp_request(
+    p_request_key TEXT,
+    p_cooldown_seconds INTEGER
+)
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -1213,6 +1307,9 @@ DECLARE
 BEGIN
     IF p_request_key !~ '^[a-f0-9]{64}$' THEN
         RAISE EXCEPTION 'Invalid password reset request key';
+    END IF;
+    IF p_cooldown_seconds IS NULL OR p_cooldown_seconds NOT BETWEEN 30 AND 3600 THEN
+        RAISE EXCEPTION 'OTP resend cooldown must be between 30 and 3600 seconds';
     END IF;
 
     INSERT INTO password_reset_request_limits (request_key)
@@ -1247,10 +1344,10 @@ BEGIN
 
     IF cardinality(recent_requests) > 0 THEN
         last_request := recent_requests[cardinality(recent_requests)];
-        IF last_request > v_now - INTERVAL '5 minutes' THEN
+        IF last_request > v_now - make_interval(secs => p_cooldown_seconds) THEN
             retry_seconds := GREATEST(
                 1,
-                CEIL(EXTRACT(EPOCH FROM (last_request + INTERVAL '5 minutes') - v_now))::INTEGER
+                CEIL(EXTRACT(EPOCH FROM (last_request + make_interval(secs => p_cooldown_seconds)) - v_now))::INTEGER
             );
             UPDATE password_reset_request_limits
             SET request_timestamps = recent_requests, locked_until = NULL, updated_at = v_now
@@ -1295,9 +1392,23 @@ BEGIN
 END;
 $$;
 
+-- Compatibility wrapper for older backend versions during a rolling deploy.
+CREATE OR REPLACE FUNCTION reserve_password_reset_otp_request(p_request_key TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+    RETURN reserve_password_reset_otp_request(p_request_key, 300);
+END;
+$$;
+
 REVOKE ALL ON TABLE password_reset_request_limits FROM anon, authenticated;
 REVOKE ALL ON FUNCTION reserve_password_reset_otp_request(TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION reserve_password_reset_otp_request(TEXT, INTEGER) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION reserve_password_reset_otp_request(TEXT) TO service_role;
+GRANT EXECUTE ON FUNCTION reserve_password_reset_otp_request(TEXT, INTEGER) TO service_role;
 
 -- Persistent community events managed through the authenticated backend.
 CREATE TABLE IF NOT EXISTS events (

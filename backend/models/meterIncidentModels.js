@@ -1,6 +1,7 @@
 import { supabase } from "../config/supabase.js";
 import { getSystemSetting } from "./systemSettingsModels.js";
 import { wholeMeterValue } from "../utils/meterReadingPolicy.js";
+import { fetchAllPages } from "../utils/supabasePagination.js";
 
 const INCIDENT_FIELDS = `
   id, consumer_id, incident_type, effective_date,
@@ -141,21 +142,32 @@ const normalizeIncidentWithCurrentProjection = async (row) => {
   }
 };
 
-export async function listMeterIncidents({ status, consumerId, limit = 200 } = {}) {
-  let query = supabase
-    .from("meter_incidents")
-    .select(INCIDENT_FIELDS)
-    .order("created_at", { ascending: false })
-    .limit(Math.min(Number(limit) || 200, 500));
-
-  if (status) query = query.eq("status", status);
-  if (consumerId) query = query.eq("consumer_id", Number(consumerId));
-
-  const { data, error } = await query;
+export async function listMeterIncidents({ status, consumerId, limit } = {}) {
+  // Older callers send "limit"; use it as a batch size, never a history cap.
+  const pageSize = Math.min(Math.max(Math.floor(Number(limit) || 500), 1), 500);
+  const { data, error } = await fetchAllPages(() => {
+    let query = supabase
+      .from("meter_incidents")
+      .select(INCIDENT_FIELDS)
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false });
+    if (status) query = query.eq("status", status);
+    if (consumerId) query = query.eq("consumer_id", Number(consumerId));
+    return query;
+  }, pageSize);
   if (error) {
     throw createError(`Failed to retrieve meter incidents: ${error.message}`, 500);
   }
-  return Promise.all((data ?? []).map(normalizeIncidentWithCurrentProjection));
+
+  // Project open incidents in bounded batches rather than starting thousands
+  // of database lookups simultaneously when the history is large.
+  const incidents = [];
+  for (let offset = 0; offset < data.length; offset += 25) {
+    incidents.push(...await Promise.all(
+      data.slice(offset, offset + 25).map(normalizeIncidentWithCurrentProjection),
+    ));
+  }
+  return incidents;
 }
 
 export async function getMeterIncident(id) {
@@ -178,12 +190,12 @@ export async function getMeterIncident(id) {
 }
 
 export async function getConsumerIncidentHistory(consumerId) {
-  const { data, error } = await supabase
+  const { data, error } = await fetchAllPages(() => supabase
     .from("meter_incidents")
     .select(INCIDENT_FIELDS)
     .eq("consumer_id", Number(consumerId))
     .order("effective_date", { ascending: false })
-    .order("id", { ascending: false });
+    .order("id", { ascending: false }));
 
   if (error) {
     throw createError(`Failed to retrieve the meter history: ${error.message}`, 500);
@@ -607,11 +619,12 @@ export async function updateMeterIncident(id, payload, actor) {
 
 /** Open (not yet applied) incidents for every consumer, for the bulk recording context. */
 export async function listOpenIncidents() {
-  const { data, error } = await supabase
+  const { data, error } = await fetchAllPages(() => supabase
     .from("meter_incidents")
     .select(INCIDENT_FIELDS)
     .in("status", ["pending", "authorized"])
-    .order("created_at", { ascending: false });
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false }));
 
   if (error) {
     throw createError(`Failed to retrieve open meter incidents: ${error.message}`, 500);

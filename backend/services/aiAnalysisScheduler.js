@@ -1,4 +1,4 @@
-import { acquireRedisLock, redis } from "../config/redis.js";
+import { acquireSchedulerLease } from "../models/schedulerLeaseModels.js";
 import { generateAllPredictionsService } from "./predictionServices.js";
 import { generateAllRecommendationsService } from "./recommendationServices.js";
 import { trackAiAnalysisRun } from "./aiStatusService.js";
@@ -34,14 +34,9 @@ export function getNextAiAnalysisRun(now = new Date()) {
 }
 
 export async function runScheduledAiAnalysis() {
-  let releaseLock = async () => {};
-
-  if (redis) {
-    const acquiredRelease = await acquireRedisLock(LOCK_KEY, LOCK_TTL_SECONDS);
-    if (!acquiredRelease) {
-      return { skipped: true, reason: "Another backend instance owns the AI analysis lock." };
-    }
-    releaseLock = acquiredRelease;
+  const releaseLock = await acquireSchedulerLease(LOCK_KEY, LOCK_TTL_SECONDS);
+  if (!releaseLock) {
+    return { skipped: true, reason: "Another backend instance owns the AI analysis lock." };
   }
 
   try {
