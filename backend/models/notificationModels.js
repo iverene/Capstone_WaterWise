@@ -1,4 +1,24 @@
 import { supabase } from "../config/supabase.js";
+import { fetchAllPages } from "../utils/supabasePagination.js";
+
+const NOTIFICATION_ID_BATCH_SIZE = 100;
+const NOTIFICATION_WRITE_BATCH_SIZE = 200;
+
+async function fetchNotificationReadRecords(consumerId, notificationIds, fields) {
+  const records = [];
+  for (let offset = 0; offset < notificationIds.length; offset += NOTIFICATION_ID_BATCH_SIZE) {
+    const ids = notificationIds.slice(offset, offset + NOTIFICATION_ID_BATCH_SIZE);
+    const { data, error } = await fetchAllPages(() => supabase
+      .from("notification_reads")
+      .select(fields)
+      .eq("consumer_id", consumerId)
+      .in("notification_id", ids)
+      .order("notification_id", { ascending: true }));
+    if (error) return { data: null, error };
+    records.push(...data);
+  }
+  return { data: records, error: null };
+}
 
 const NOTIFICATION_FIELDS =
   "id, consumer_id, announcement_type, notification_type, priority, title, announcement_date, message, billing_id, consumption_id, payment_id, action_path, event_key, created_at, updated_at";
@@ -140,39 +160,35 @@ export async function createNotification({
 }
 
 export async function getNotifications({ consumerId } = {}) {
-  let normalizedConsumerId = null;
-  let query = supabase
-    .from("notifications")
-    .select(NOTIFICATION_FIELDS)
-    .order("announcement_date", { ascending: false })
-    .order("created_at", { ascending: false });
-
-  if (consumerId !== undefined && consumerId !== null && consumerId !== "") {
-    normalizedConsumerId = parsePositiveId(consumerId, "consumer ID");
-    const accountCreatedAt = await getConsumerNotificationCutoff(normalizedConsumerId);
-    query = query.or(
-      `consumer_id.eq.${normalizedConsumerId},consumer_id.is.null`,
-    ).gte("created_at", accountCreatedAt);
-  }
-
-  const { data, error } = await query;
-
+  const hasConsumer = consumerId !== undefined && consumerId !== null && consumerId !== "";
+  const normalizedConsumerId = hasConsumer ? parsePositiveId(consumerId, "consumer ID") : null;
+  const accountCreatedAt = hasConsumer
+    ? await getConsumerNotificationCutoff(normalizedConsumerId)
+    : null;
+  const { data: notifications, error } = await fetchAllPages(() => {
+    let query = supabase
+      .from("notifications")
+      .select(NOTIFICATION_FIELDS)
+      .order("announcement_date", { ascending: false })
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false });
+    if (hasConsumer) {
+      query = query.or(
+        `consumer_id.eq.${normalizedConsumerId},consumer_id.is.null`,
+      ).gte("created_at", accountCreatedAt);
+    }
+    return query;
+  });
   if (error) {
     throw createError(`Failed to retrieve notifications: ${error.message}`, 500);
   }
+  if (!hasConsumer || notifications.length === 0) return notifications;
 
-  const notifications = data ?? [];
-  if (!normalizedConsumerId || notifications.length === 0) {
-    return notifications;
-  }
-
-  const notificationIds = notifications.map((notification) => notification.id);
-  const { data: readRecords, error: readError } = await supabase
-    .from("notification_reads")
-    .select("notification_id, read_at, dismissed_at")
-    .eq("consumer_id", normalizedConsumerId)
-    .in("notification_id", notificationIds);
-
+  const { data: readRecords, error: readError } = await fetchNotificationReadRecords(
+    normalizedConsumerId,
+    notifications.map((notification) => notification.id),
+    "notification_id, read_at, dismissed_at",
+  );
   if (readError) {
     throw createError(
       `Failed to retrieve notification read status: ${readError.message}`,
@@ -181,18 +197,11 @@ export async function getNotifications({ consumerId } = {}) {
   }
 
   const readsByNotificationId = new Map(
-    (readRecords ?? []).map((record) => [record.notification_id, record]),
+    readRecords.map((record) => [record.notification_id, record]),
   );
-
-  // Per-user dismissals live in `notification_reads.dismissed_at` so one
-  // resident hiding a broadcast never removes it for everyone else. Admin
-  // callers (no consumerId) still receive the full set including dismissed.
+  // A dismissal belongs to this consumer only; broadcast rows remain shared.
   return notifications
-    .filter(
-      (notification) =>
-        !normalizedConsumerId ||
-        readsByNotificationId.get(notification.id)?.dismissed_at == null,
-    )
+    .filter((notification) => readsByNotificationId.get(notification.id)?.dismissed_at == null)
     .map((notification) => {
       const readRecord = readsByNotificationId.get(notification.id);
       return {
@@ -284,66 +293,59 @@ export async function markNotificationAsRead(notificationIdValue, consumerIdValu
 export async function markAllNotificationsAsRead(consumerIdValue) {
   const consumerId = parsePositiveId(consumerIdValue, "consumer ID");
   const accountCreatedAt = await getConsumerNotificationCutoff(consumerId);
-
-  const { data: notifications, error: fetchError } = await supabase
+  const { data: notifications, error: fetchError } = await fetchAllPages(() => supabase
     .from("notifications")
     .select("id")
     .or(`consumer_id.eq.${consumerId},consumer_id.is.null`)
-    .gte("created_at", accountCreatedAt);
-
+    .gte("created_at", accountCreatedAt)
+    .order("id", { ascending: true }));
   if (fetchError) {
     throw createError(
       `Failed to retrieve notifications: ${fetchError.message}`,
       500,
     );
   }
+  if (notifications.length === 0) return { markedCount: 0 };
 
-  if (!notifications || notifications.length === 0) {
-    return { markedCount: 0 };
-  }
-
-  const notificationIds = notifications.map((n) => n.id);
-
-  const { data: readRecords, error: readError } = await supabase
-    .from("notification_reads")
-    .select("notification_id")
-    .eq("consumer_id", consumerId)
-    .in("notification_id", notificationIds);
-
+  const { data: readRecords, error: readError } = await fetchNotificationReadRecords(
+    consumerId,
+    notifications.map((notification) => notification.id),
+    "notification_id",
+  );
   if (readError) {
-    throw createError(
-      `Failed to retrieve read status: ${readError.message}`,
-      500,
-    );
+    throw createError(`Failed to retrieve read status: ${readError.message}`, 500);
   }
-
-  const readSet = new Set((readRecords ?? []).map((r) => r.notification_id));
-  const unreadIds = notificationIds.filter((id) => !readSet.has(id));
-
-  if (unreadIds.length === 0) {
-    return { markedCount: 0 };
-  }
-
+  const readSet = new Set(readRecords.map((record) => record.notification_id));
   const now = new Date().toISOString();
-  const rows = unreadIds.map((notificationId) => ({
-    notification_id: notificationId,
-    consumer_id: consumerId,
-    read_at: now,
-    dismissed_at: null,
-  }));
-
-  const { error: upsertError } = await supabase
-    .from("notification_reads")
-    .upsert(rows, { onConflict: "notification_id,consumer_id" });
-
-  if (upsertError) {
-    throw createError(
-      `Failed to mark notifications as read: ${upsertError.message}`,
-      500,
-    );
+  const rows = notifications
+    .filter((notification) => !readSet.has(notification.id))
+    .map((notification) => ({
+      notification_id: notification.id,
+      consumer_id: consumerId,
+      read_at: now,
+      dismissed_at: null,
+    }));
+  let markedCount = 0;
+  for (let offset = 0; offset < rows.length; offset += NOTIFICATION_WRITE_BATCH_SIZE) {
+    const batch = rows.slice(offset, offset + NOTIFICATION_WRITE_BATCH_SIZE);
+    // Ignore conflicts so a simultaneous read/dismissal keeps its timestamp
+    // and a second mark-all request cannot restore a dismissed notification.
+    const { count, error } = await supabase
+      .from("notification_reads")
+      .upsert(batch, {
+        onConflict: "notification_id,consumer_id",
+        ignoreDuplicates: true,
+        count: "exact",
+      });
+    if (error) {
+      throw createError(`Failed to mark notifications as read: ${error.message}`, 500);
+    }
+    if (!Number.isInteger(count) || count < 0 || count > batch.length) {
+      throw createError("Failed to confirm the number of notifications marked as read.", 500);
+    }
+    markedCount += count;
   }
-
-  return { markedCount: unreadIds.length };
+  return { markedCount };
 }
 
 export async function deleteNotificationReads(notificationIds, consumerIdValue) {
@@ -353,15 +355,21 @@ export async function deleteNotificationReads(notificationIds, consumerIdValue) 
     throw createError("At least one notification ID is required.");
   }
 
-  const validIds = notificationIds.map((id) => parsePositiveId(id, "notification ID"));
+  const validIds = [...new Set(notificationIds.map((id) => parsePositiveId(id, "notification ID")))];
 
-  const { data: notifications, error: fetchError } = await supabase
-    .from("notifications")
-    .select("id, consumer_id, notification_reads!inner(notification_id, consumer_id, read_at)")
-    .in("id", validIds);
-
-  if (fetchError) {
-    throw createError(`Failed to retrieve notifications: ${fetchError.message}`, 500);
+  const notifications = [];
+  for (let offset = 0; offset < validIds.length; offset += NOTIFICATION_ID_BATCH_SIZE) {
+    const ids = validIds.slice(offset, offset + NOTIFICATION_ID_BATCH_SIZE);
+    const { data, error } = await fetchAllPages(() => supabase
+      .from("notifications")
+      .select("id, consumer_id, notification_reads!inner(notification_id, consumer_id, read_at)")
+      .in("id", ids)
+      .eq("notification_reads.consumer_id", consumerId)
+      .order("id", { ascending: true }));
+    if (error) {
+      throw createError(`Failed to retrieve notifications: ${error.message}`, 500);
+    }
+    notifications.push(...data);
   }
 
   const ownedIds = (notifications ?? [])
@@ -381,17 +389,18 @@ export async function deleteNotificationReads(notificationIds, consumerIdValue) 
   // would wipe it for everyone. Persist the dismissal in `notification_reads`
   // instead; `getNotifications` filters dismissed rows per consumer.
   const now = new Date().toISOString();
-  const { error } = await supabase.from("notification_reads").upsert(
-    ownedIds.map((notificationId) => ({
-      notification_id: notificationId,
-      consumer_id: consumerId,
-      dismissed_at: now,
-    })),
-    { onConflict: "notification_id,consumer_id" },
-  );
-
-  if (error) {
-    throw createError(`Failed to dismiss notifications: ${error.message}`, 500);
+  for (let offset = 0; offset < ownedIds.length; offset += NOTIFICATION_WRITE_BATCH_SIZE) {
+    const { error } = await supabase.from("notification_reads").upsert(
+      ownedIds.slice(offset, offset + NOTIFICATION_WRITE_BATCH_SIZE).map((notificationId) => ({
+        notification_id: notificationId,
+        consumer_id: consumerId,
+        dismissed_at: now,
+      })),
+      { onConflict: "notification_id,consumer_id" },
+    );
+    if (error) {
+      throw createError(`Failed to dismiss notifications: ${error.message}`, 500);
+    }
   }
 
   return { deletedCount: ownedIds.length };

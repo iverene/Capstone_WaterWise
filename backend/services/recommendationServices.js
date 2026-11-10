@@ -19,6 +19,8 @@ import {
 } from "../models/recommendationModels.js";
 
 const pendingRecommendationRequests = new Map();
+const NO_HISTORY_SUMMARY =
+  "No sufficient historical consumption data is available to generate recommendations.";
 
 // ==========================================
 // HELPERS
@@ -82,6 +84,9 @@ const toParagraph = (value) =>
     .replace(/\s+/g, " ")
     .trim();
 
+const isPlainObject = (value) =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
 const formatEventContext = (events) => {
   if (!Array.isArray(events) || events.length === 0) {
     return "No community events were recorded in this period.";
@@ -137,8 +142,7 @@ const getAllPuroksEventContext = (years) =>
 const createEmptyRecommendation =
   (purok = undefined) => {
     const result = {
-      summary:
-        "No sufficient historical consumption data is available to generate recommendations.",
+      summary: NO_HISTORY_SUMMARY,
       recommendations: [],
     };
 
@@ -167,29 +171,33 @@ const normalizeRecommendation =
 const normalizeRecommendationResult =
   (
     result,
-    purok = undefined
+    purok = undefined,
+    { allowNoHistory = false } = {},
   ) => {
+    if (!isPlainObject(result)) {
+      throw new Error("Gemini recommendation must return an object.");
+    }
+    const summary = toParagraph(result.summary);
+    if (!summary || !Array.isArray(result.recommendations)) {
+      throw new Error("Gemini recommendation is missing its summary or recommendations.");
+    }
+    if (purok && result.purok != null && result.purok !== purok) {
+      throw new Error("Gemini recommendation returned an unexpected purok.");
+    }
+    const isNoHistory = allowNoHistory &&
+      summary === NO_HISTORY_SUMMARY &&
+      result.recommendations.length === 0;
+    if (!isNoHistory && result.recommendations.length !== 1) {
+      throw new Error("Gemini recommendation must contain exactly one recommendation.");
+    }
     const recommendations =
-      Array.isArray(
-        result?.recommendations
-      )
-        ? result.recommendations
-            .slice(0, 1)
-            .map(
-              normalizeRecommendation
-            )
-            .filter(
-              (item) =>
-                item.title ||
-                item.description
-            )
-        : [];
+      result.recommendations.map(normalizeRecommendation);
+    if (recommendations.some((item) => !item.title || !item.description)) {
+      throw new Error("Gemini recommendation title and description are required.");
+    }
 
     const normalizedResult = {
-      summary: toParagraph(
-        result?.summary ??
-          "No recommendation summary was provided."
-      ),
+      summary,
 
       recommendations,
     };
@@ -202,11 +210,50 @@ const normalizeRecommendationResult =
     return normalizedResult;
   };
 
+const normalizeRecommendationList = (result, expectedPuroks = null) => {
+  if (!Array.isArray(result)) {
+    throw new Error("Gemini purok recommendations must return an array.");
+  }
+  const normalized = result.map((item) => {
+    if (!isPlainObject(item) || typeof item.purok !== "string" || !item.purok.trim()) {
+      throw new Error("Gemini purok recommendations contain an invalid purok.");
+    }
+    return normalizeRecommendationResult(item, item.purok);
+  });
+  const names = normalized.map((item) => item.purok);
+  if (new Set(names).size !== names.length) {
+    throw new Error("Gemini purok recommendations contain duplicate puroks.");
+  }
+  if (expectedPuroks) {
+    const expected = [...new Set(expectedPuroks)];
+    const expectedSet = new Set(expected);
+    if (expected.length !== expectedPuroks.length ||
+        names.length !== expected.length ||
+        names.some((name) => !expectedSet.has(name))) {
+      throw new Error("Gemini purok recommendations must return exactly one result for every requested purok.");
+    }
+    const byPurok = new Map(normalized.map((item) => [item.purok, item]));
+    return expected.map((purok) => byPurok.get(purok));
+  }
+  return normalized;
+};
+
+const normalizeStoredRecommendation = (value, { scope, purok = undefined }) => {
+  try {
+    return scope === "all-puroks"
+      ? normalizeRecommendationList(value)
+      : normalizeRecommendationResult(value, purok, { allowNoHistory: true });
+  } catch {
+    return null;
+  }
+};
+
 // ==========================================
 // GEMINI HELPER
 // ==========================================
 
-const generateRecommendations = (prompt) => generateGeminiContent(prompt, parseGeminiResponse);
+const generateRecommendations = (prompt, validate) =>
+  generateGeminiContent(prompt, (responseText) => validate(parseGeminiResponse(responseText)));
 
 // ==========================================
 // OVERALL MONTHLY
@@ -273,7 +320,8 @@ Expected format:
 
     const result =
       await generateRecommendations(
-        prompt
+        prompt,
+        (value) => normalizeRecommendationResult(value),
       );
 
     return normalizeRecommendationResult(
@@ -348,7 +396,8 @@ Expected format:
 
     const result =
       await generateRecommendations(
-        prompt
+        prompt,
+        (value) => normalizeRecommendationResult(value),
       );
 
     return normalizeRecommendationResult(
@@ -440,7 +489,8 @@ Expected format:
 
     const result =
       await generateRecommendations(
-        prompt
+        prompt,
+        (value) => normalizeRecommendationResult(value, normalizedPurok),
       );
 
     return normalizeRecommendationResult(
@@ -532,7 +582,8 @@ Expected format:
 
     const result =
       await generateRecommendations(
-        prompt
+        prompt,
+        (value) => normalizeRecommendationResult(value, normalizedPurok),
       );
 
     return normalizeRecommendationResult(
@@ -618,40 +669,11 @@ Expected format:
 
     const result =
       await generateRecommendations(
-        prompt
+        prompt,
+        (value) => normalizeRecommendationList(value, puroks),
       );
 
-    if (!Array.isArray(result)) {
-      throw new Error(
-        "Gemini monthly recommendations must return an array."
-      );
-    }
-
-    const resultMap =
-      new Map(
-        result.map((item) => [
-          item.purok,
-          item,
-        ])
-      );
-
-    return puroks.map(
-      (purok) => {
-        const recommendation =
-          resultMap.get(purok);
-
-        if (!recommendation) {
-          return createEmptyRecommendation(
-            purok
-          );
-        }
-
-        return normalizeRecommendationResult(
-          recommendation,
-          purok
-        );
-      }
-    );
+    return normalizeRecommendationList(result, puroks);
   };
 
 // ==========================================
@@ -734,40 +756,11 @@ Expected format:
 
     const result =
       await generateRecommendations(
-        prompt
+        prompt,
+        (value) => normalizeRecommendationList(value, puroks),
       );
 
-    if (!Array.isArray(result)) {
-      throw new Error(
-        "Gemini yearly recommendations must return an array."
-      );
-    }
-
-    const resultMap =
-      new Map(
-        result.map((item) => [
-          item.purok,
-          item,
-        ])
-      );
-
-    return puroks.map(
-      (purok) => {
-        const recommendation =
-          resultMap.get(purok);
-
-        if (!recommendation) {
-          return createEmptyRecommendation(
-            purok
-          );
-        }
-
-        return normalizeRecommendationResult(
-          recommendation,
-          purok
-        );
-      }
-    );
+    return normalizeRecommendationList(result, puroks);
   };
 
 const getOrGenerateRecommendations = async (
@@ -780,16 +773,10 @@ const getOrGenerateRecommendations = async (
     sourceVersion.signature,
   );
 
-  if (storedRecommendation !== null) {
-    return Array.isArray(storedRecommendation)
-      ? storedRecommendation.map((item) =>
-          normalizeRecommendationResult(item, item?.purok)
-        )
-      : normalizeRecommendationResult(
-          storedRecommendation,
-          storedRecommendation?.purok,
-        );
-  }
+  const validStoredRecommendation = storedRecommendation === null
+    ? null
+    : normalizeStoredRecommendation(storedRecommendation, { scope, purok });
+  if (validStoredRecommendation !== null) return validStoredRecommendation;
 
   const pendingKey = `${cacheKey}:${sourceVersion.signature}`;
   if (pendingRecommendationRequests.has(pendingKey)) {
@@ -905,23 +892,26 @@ export const generateAllRecommendationsService =
     };
   };
 
+const readStoredRecommendation = async (cacheKey, options) =>
+  normalizeStoredRecommendation(await getLatestStoredRecommendation(cacheKey), options);
+
 export const readOverallMonthlyRecommendations = () =>
-  getLatestStoredRecommendation("overall:monthly");
+  readStoredRecommendation("overall:monthly", { scope: "overall" });
 
 export const readOverallYearlyRecommendations = () =>
-  getLatestStoredRecommendation("overall:yearly");
+  readStoredRecommendation("overall:yearly", { scope: "overall" });
 
 export const readPerPurokMonthlyRecommendations = (purok) =>
-  getLatestStoredRecommendation(`purok:monthly:${encodeURIComponent(purok)}`);
+  readStoredRecommendation(`purok:monthly:${encodeURIComponent(purok)}`, { scope: "purok", purok });
 
 export const readPerPurokYearlyRecommendations = (purok) =>
-  getLatestStoredRecommendation(`purok:yearly:${encodeURIComponent(purok)}`);
+  readStoredRecommendation(`purok:yearly:${encodeURIComponent(purok)}`, { scope: "purok", purok });
 
 export const readAllPuroksMonthlyRecommendations = () =>
-  getLatestStoredRecommendation("all-puroks:monthly");
+  readStoredRecommendation("all-puroks:monthly", { scope: "all-puroks" });
 
 export const readAllPuroksYearlyRecommendations = () =>
-  getLatestStoredRecommendation("all-puroks:yearly");
+  readStoredRecommendation("all-puroks:yearly", { scope: "all-puroks" });
 
 export const readAllRecommendationsService = async () => {
   const [overallMonthly, overallYearly, allPuroksMonthly, allPuroksYearly] =

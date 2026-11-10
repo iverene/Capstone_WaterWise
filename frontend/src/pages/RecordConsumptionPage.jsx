@@ -46,7 +46,14 @@ const consumptionReceiptData = (consumerName, receipt, rates = TIER_DEFAULTS) =>
   carriedConsumption: Number(receipt.carriedConsumption ?? 0),
   newBaseline: receipt.newBaseline ?? null,
   baselineBill: receipt.baselineBill ?? computeTieredBill(receipt.consumption, rates),
-  billBreakdown: receipt.billBreakdown ?? breakdownTieredBill(receipt.consumption, rates),
+  // Existing bills keep their saved total even after the water rates change.
+  // Only show a breakdown when it belongs to the receipt itself; otherwise a
+  // current-rate reconstruction can disagree with the historical bill.
+  billBreakdown: Array.isArray(receipt.billBreakdown)
+    ? receipt.billBreakdown
+    : receipt.baselineBill == null
+      ? breakdownTieredBill(receipt.consumption, rates)
+      : null,
   arrears30Days: Number(receipt.arrears30Days ?? 0),
   arrears60Days: Number(receipt.arrears60Days ?? 0),
   arrears90Days: Number(receipt.arrears90Days ?? 0),

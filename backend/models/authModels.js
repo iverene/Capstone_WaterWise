@@ -1,6 +1,7 @@
 import bcrypt from "bcryptjs";
 import { checkAccountPassword } from "./loginProtectionModels.js";
 import validator from "validator";
+import { getOtpResendCooldownSeconds } from "../config/auth.js";
 import { supabase } from "../config/supabase.js";
 
 const ACCOUNT_SOURCES = [
@@ -13,7 +14,13 @@ const getAccountSource = (role) => ACCOUNT_SOURCES.find((item) =>
   item.role === role || (role === "super-admin" && item.role === "admin")
 );
 
+// Anchor an escaped literal so login stays case-insensitive without treating
+// underscores, percent signs, asterisks, or regex symbols as search wildcards.
+const exactIdentityPattern = (value) =>
+  `^${value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`;
+
 const findAccount = async (table, identifier) => {
+  const pattern = exactIdentityPattern(identifier);
   const fields = table === "admins"
     ? "id, username, email, password, status, role, failed_login_attempts, locked_until"
     : table === "consumers"
@@ -22,7 +29,7 @@ const findAccount = async (table, identifier) => {
   const emailResult = await supabase
     .from(table)
     .select(fields)
-    .ilike("email", identifier)
+    .regexIMatch("email", pattern)
     .maybeSingle();
 
   if (emailResult.error) {
@@ -33,7 +40,7 @@ const findAccount = async (table, identifier) => {
   const usernameResult = await supabase
     .from(table)
     .select(fields)
-    .ilike("username", identifier)
+    .regexIMatch("username", pattern)
     .maybeSingle();
 
   if (usernameResult.error) {
@@ -130,12 +137,12 @@ export function normalizePasswordResetEmail(email) {
 export async function findPasswordResetAccount(email) {
   const normalizedEmail = normalizePasswordResetEmail(email);
   // Query every account source once, without early exits or username fallback.
-  // Escape LIKE metacharacters so email underscores remain literal.
-  const pattern = normalizedEmail.replace(/[\\%_]/g, "\\$&");
+  // Use the same literal, case-insensitive matching as login.
+  const pattern = exactIdentityPattern(normalizedEmail);
   const results = await Promise.all(ACCOUNT_SOURCES.map(async source => {
     const { data, error } = await supabase.from(source.table)
       .select(source.table === "admins" ? "id, username, email, password, status, role" : "id, username, email, password, status")
-      .ilike("email", pattern).maybeSingle();
+      .regexIMatch("email", pattern).maybeSingle();
     return { source, data, error };
   }));
   if (results.some(result => result.error)) throw new Error("Password reset account lookup is unavailable.");
@@ -149,6 +156,7 @@ export async function findPasswordResetAccount(email) {
 
 export async function reservePasswordResetOtpRequest(requestKey) {
   const { data, error } = await supabase.rpc("reserve_password_reset_otp_request", {
+    p_cooldown_seconds: getOtpResendCooldownSeconds(),
     p_request_key: requestKey,
   });
 

@@ -127,7 +127,7 @@ async function consumptionRecords(startDate, endDate) {
     .from("consumption")
     .select(`
       id, consumer_id, reading_date, previous_reading, present_reading, consumption,
-      reading_source, carried_consumption, meter_incident_id,
+      reading_source, carried_consumption, new_baseline, meter_incident_id,
       consumers!consumption_consumer_id_fkey (id, username, first_name, middle_name, last_name, purok_no)
     `)
     .gte("reading_date", startDate)
@@ -147,6 +147,7 @@ async function consumptionRecords(startDate, endDate) {
     consumption: number(record.consumption),
     readingSource: record.reading_source ?? "actual",
     carriedConsumption: number(record.carried_consumption),
+    newBaseline: record.new_baseline == null ? null : number(record.new_baseline),
     meterIncidentId: record.meter_incident_id ?? null,
   }));
 }
@@ -417,6 +418,18 @@ export async function createPersistentReport(request, adminId) {
 const currency = (value) => `PHP ${number(value).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const metricLabel = (key) => key.replace(/([A-Z])/g, " $1").replace(/^./, (letter) => letter.toUpperCase());
 const dateOnly = (value) => String(value ?? "").slice(0, 10) || "Unavailable";
+
+export const incidentReadingBreakdown = (record) => {
+  const carriedConsumption = number(record?.carriedConsumption);
+  const totalConsumption = number(record?.consumption);
+  const currentConsumption = round(totalConsumption - carriedConsumption);
+  // New reports carry the stored replacement-meter baseline. Older report
+  // snapshots did not, so derive it from the stored present and usage values.
+  const newBaseline = record?.newBaseline == null
+    ? round(number(record?.currentReading) - currentConsumption)
+    : number(record.newBaseline);
+  return { carriedConsumption, currentConsumption, newBaseline, totalConsumption };
+};
 
 export function renderReportPdf(report) {
   return new Promise((resolve, reject) => {
@@ -747,7 +760,7 @@ export function renderReportPdf(report) {
             label: "PREV. READING",
             width: 64,
             format: (record) => record.readingSource === "incident" || record.meterIncidentId
-              ? "New / 0"
+              ? `New / ${incidentReadingBreakdown(record).newBaseline}`
               : String(record.previousReading),
           },
           { align: "right", key: "currentReading", label: "CURR. READING", width: 64 },
@@ -756,9 +769,13 @@ export function renderReportPdf(report) {
             key: "consumption",
             label: "USAGE (M3)",
             width: 112,
-            format: (record) => record.readingSource === "incident" || record.meterIncidentId
-              ? `Carried: ${record.carriedConsumption} + Current: ${record.currentReading} = Total: ${record.consumption} m3`
-              : `Total: ${record.consumption} m3`,
+            format: (record) => {
+              if (record.readingSource !== "incident" && !record.meterIncidentId) {
+                return `Total: ${record.consumption} m3`;
+              }
+              const usage = incidentReadingBreakdown(record);
+              return `Carried: ${usage.carriedConsumption} + Current: ${usage.currentConsumption} = Total: ${usage.totalConsumption} m3`;
+            },
           },
         ];
         const rows = [...(data.records ?? [])]
