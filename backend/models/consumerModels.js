@@ -693,6 +693,26 @@ export const disconnectFlaggedConsumer = async (id) => {
 
 export const deleteConsumer = async (id) => {
   const consumerId = parseId(id);
+
+  const historyQueries = await Promise.all([
+    supabase.from("consumption").select("id").eq("consumer_id", consumerId).limit(1),
+    supabase.from("billing").select("id").eq("user_id", consumerId).limit(1),
+    supabase.from("meter_incidents").select("id").eq("consumer_id", consumerId).limit(1),
+  ]);
+  const historyQueryError = historyQueries.find((result) => result.error)?.error;
+  if (historyQueryError) {
+    throw createError(
+      `Failed to verify resident account history: ${historyQueryError.message}`,
+      500,
+    );
+  }
+  if (historyQueries.some((result) => (result.data ?? []).length > 0)) {
+    throw createError(
+      "This resident has existing readings, billing, payment, or meter history and cannot be deleted. Deactivate the account instead.",
+      409,
+    );
+  }
+
   const { data, error } = await supabase
     .from("consumers")
     .delete()
@@ -701,6 +721,17 @@ export const deleteConsumer = async (id) => {
     .maybeSingle();
 
   if (error) {
+    if (
+      error.code === "23503" ||
+      /meter reading|consumption|bill|payment|meter incident|financial history/i.test(
+        error.message ?? "",
+      )
+    ) {
+      throw createError(
+        "This resident has existing readings, billing, payment, or meter history and cannot be deleted. Deactivate the account instead.",
+        409,
+      );
+    }
     throw createError(`Failed to delete consumer account: ${error.message}`, 500);
   }
   if (!data) {
