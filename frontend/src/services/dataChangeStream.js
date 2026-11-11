@@ -1,6 +1,6 @@
 import { clearSession, getStoredAccount, isLoggingOut } from "./authToken";
 import { getDeviceFingerprint } from "../utils/deviceFingerprint";
-import { API_BASE_URL } from "./apiClient";
+import { API_BASE_URL, refreshSessionOnce } from "./apiClient";
 import { getDataChangeClientId } from "./dataChangeClient";
 
 const RETRY_DELAY_MS = 3_000;
@@ -28,8 +28,7 @@ async function handleStreamUnauthorized() {
   // password change) log out.
   if (["consumer", "meter-reader", "admin", "super-admin"].includes(getStoredAccount()?.role)) {
     try {
-      const { refreshSession } = await import("./auth.service.js");
-      await refreshSession();
+      await refreshSessionOnce();
       return;
     } catch (error) {
       // Temporary failures must retry the stream without erasing the session.

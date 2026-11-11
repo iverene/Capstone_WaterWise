@@ -64,6 +64,7 @@ export default defineConfig(({ mode }) => {
       },
       injectManifest: {
         globPatterns: ['**/*.{js,css,html,svg}'],
+        rollupFormat: 'iife',
       },
     }),
   ],
