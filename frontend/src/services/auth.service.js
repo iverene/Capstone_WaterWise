@@ -405,6 +405,18 @@ export async function hasVerifiedSession() {
         if (getPersistentMeterReaderUser()?.id === stored.id) return true;
       }
       if (status === 401) {
+        // A previously signed-in device can reach this path when its cookie is
+        // rejected after a password change, absolute expiry, or revocation.
+        // Preserve the existing generic notice before clearing the local
+        // identity so the login page explains why this device was signed out.
+        if (stored) {
+          try {
+            window.sessionStorage.setItem("waterwise:session-expired", "1");
+            window.sessionStorage.removeItem("waterwise:password-changed");
+          } catch {
+            // Storage may be disabled; session cleanup must still continue.
+          }
+        }
         clearVerifiedSessionCache();
         clearSession();
       }

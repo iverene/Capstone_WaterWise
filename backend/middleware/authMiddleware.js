@@ -27,6 +27,12 @@ function hashFingerprint(fingerprint) {
   return createHash("sha256").update(String(fingerprint || "")).digest("hex");
 }
 
+function hashEmailState(email) {
+  return createHash("sha256")
+    .update(String(email || "").trim().toLowerCase())
+    .digest("base64url");
+}
+
 function hashPasswordState(passwordHash) {
   return createHash("sha256").update(String(passwordHash ?? "")).digest("hex");
 }
@@ -61,7 +67,7 @@ export async function authenticate(req, res, next) {
     const table = payload.role === "consumer" ? "consumers" : payload.role === "meter-reader" ? "meter_readers" : "admins";
     const { data, error: accountError } = await supabase
       .from(table)
-      .select("password, status, created_at")
+      .select("email, password, status, created_at")
       .eq("id", userId)
       .maybeSingle();
     if (accountError) {
@@ -84,6 +90,12 @@ export async function authenticate(req, res, next) {
       return res.status(401).json({
         success: false,
         message: "Your password was changed. Please sign in again.",
+      });
+    }
+    if (payload.eml && data.email && payload.eml !== hashEmailState(data.email)) {
+      return res.status(401).json({
+        success: false,
+        message: "Your email was changed. Please sign in again.",
       });
     }
     // Device binding: the request fingerprint must match an enrolled,
