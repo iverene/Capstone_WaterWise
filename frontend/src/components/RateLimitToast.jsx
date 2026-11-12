@@ -13,8 +13,10 @@ function formatRetry(seconds) {
 
 function classify(message) {
   const isAuth = /login attempts|verification code|incorrect attempts/i.test(message);
+  const isAccountLockout = /incorrect attempts/i.test(message);
   return {
     isAuth,
+    isAccountLockout,
     title: isAuth ? "Sign-in slowed down" : "Too many requests",
     base: message || "Please slow down and try again shortly.",
   };
@@ -29,7 +31,7 @@ export default function RateLimitToast() {
   const toastIdRef = useRef(null);
   const expiryRef = useRef(0);
   const intervalRef = useRef(null);
-  const metaRef = useRef({ title: "Too many requests", base: "" });
+  const metaRef = useRef({ title: "Too many requests", base: "", isAuth: false, isAccountLockout: false });
 
   useEffect(() => {
     const clearTimer = () => {
@@ -77,8 +79,8 @@ export default function RateLimitToast() {
       const detail = event?.detail ?? {};
       const retry = Math.max(0, Math.ceil(Number(detail.retryAfterSeconds) || 0));
       const serverMessage = String(detail.message ?? "").trim();
-      const { title, base } = classify(serverMessage);
-      metaRef.current = { title, base };
+      const { title, base, isAuth, isAccountLockout } = classify(serverMessage);
+      metaRef.current = { title, base, isAuth, isAccountLockout };
 
       // No server timer: plain 5s warning, no sticky state.
       if (retry <= 0) {
@@ -102,9 +104,21 @@ export default function RateLimitToast() {
       tick();
     };
 
+    const handleAuthenticationSucceeded = () => {
+      if (metaRef.current.isAuth) dismissNow();
+    };
+
+    const handleLoginAccountSwitched = () => {
+      if (metaRef.current.isAccountLockout) dismissNow();
+    };
+
     window.addEventListener("waterwise:rate-limited", handler);
+    window.addEventListener("waterwise:authentication-succeeded", handleAuthenticationSucceeded);
+    window.addEventListener("waterwise:login-account-switched", handleLoginAccountSwitched);
     return () => {
       window.removeEventListener("waterwise:rate-limited", handler);
+      window.removeEventListener("waterwise:authentication-succeeded", handleAuthenticationSucceeded);
+      window.removeEventListener("waterwise:login-account-switched", handleLoginAccountSwitched);
       if (intervalRef.current) window.clearInterval(intervalRef.current);
       intervalRef.current = null;
       if (toastIdRef.current) toast.dismiss(toastIdRef.current);

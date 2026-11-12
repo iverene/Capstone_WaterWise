@@ -495,6 +495,11 @@ export default function AppLayout({ children }) {
   };
 
   const handleDeleteNotification = (notificationId) => {
+    const notification = notifications.find((item) => item.id === notificationId);
+    if (!notification?.isRead) {
+      toast.info("Mark as read first", "Unread notifications cannot be deleted.");
+      return;
+    }
     setSelectedIds(new Set([notificationId]));
     setIsDeleteConfirmOpen(true);
   };
@@ -503,9 +508,13 @@ export default function AppLayout({ children }) {
     const ids = [...selectedIds];
     setIsDeleteConfirmOpen(false);
     try {
-      await deleteNotifications(ids);
+      const result = await deleteNotifications(ids);
+      const deletedCount = Number(result?.data?.deletedCount ?? result?.deletedCount ?? 0);
+      if (deletedCount !== ids.length) {
+        throw new Error("The server did not delete every selected notification.");
+      }
       ids.forEach((id) => dismissedIdsRef.current.add(id));
-      setNotifications((current) => current.filter((item) => !selectedIds.has(item.id)));
+      setNotifications((current) => current.filter((item) => !ids.includes(item.id)));
       setSelectedIds(new Set());
       toast.success("Deleted", "Notification removed.");
     } catch {

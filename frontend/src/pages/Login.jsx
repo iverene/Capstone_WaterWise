@@ -217,6 +217,7 @@ export default function Login() {
         }
         storeSession(result);
         noteSessionStored(result.user);
+        window.dispatchEvent(new Event("waterwise:authentication-succeeded"));
         toast.success("Admin verified", "Welcome to the WaterWise admin portal.");
         confirmTrustedCookie();
         navigate(destination, { replace: true });
@@ -252,6 +253,13 @@ export default function Login() {
         }
       });
       return;
+    }
+
+    if (
+      lockedIdentifier &&
+      trimmedIdentifier.toLowerCase() !== lockedIdentifier
+    ) {
+      window.dispatchEvent(new Event("waterwise:login-account-switched"));
     }
 
     setIsSubmitting(true);
@@ -290,6 +298,7 @@ export default function Login() {
 
       storeSession(result);
       noteSessionStored(result.user);
+      window.dispatchEvent(new Event("waterwise:authentication-succeeded"));
       toast.success("Signed in", `Welcome back, ${result.user?.username ?? "WaterWise user"}.`);
       navigate(nextPath, { replace: true });
     } catch (error) {
@@ -387,6 +396,7 @@ export default function Login() {
       }
       storeSession(result);
       noteSessionStored(result.user);
+      window.dispatchEvent(new Event("waterwise:authentication-succeeded"));
       setOtpSuccess(true);
       toast.success("Admin verified", "Welcome to the WaterWise admin portal.");
       confirmTrustedCookie();
