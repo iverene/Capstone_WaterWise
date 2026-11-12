@@ -77,9 +77,11 @@ export default function NotificationCard({
       </button>
       {onDelete && (
         <button
-          aria-label={`Delete notification: ${item.title}`}
-          className="mr-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+          aria-label={item.isRead ? `Delete notification: ${item.title}` : `Mark notification as read before deleting: ${item.title}`}
+          className="mr-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-slate-400"
+          disabled={!item.isRead}
           onClick={() => onDelete(item.id)}
+          title={item.isRead ? "Delete notification" : "Mark as read before deleting"}
           type="button"
         >
           <FiTrash2 aria-hidden="true" className="h-4 w-4" />
