@@ -193,6 +193,7 @@ function createAccessToken(user, passwordHash) {
   // Bind the session to the password state so password changes/resets
   // invalidate already-issued JWTs (checked in authMiddleware).
   if (passwordHash) claims.pwd = passwordFingerprint(passwordHash);
+  if (user.email) claims.eml = emailStateFingerprint(user.email);
   return jwt.sign(
     claims,
     getJwtSecret(),
@@ -209,12 +210,19 @@ function hashFingerprint(fingerprint) {
   return createHash("sha256").update(String(fingerprint || "")).digest("hex");
 }
 
+function emailStateFingerprint(email) {
+  return createHash("sha256")
+    .update(String(email || "").trim().toLowerCase())
+    .digest("base64url");
+}
+
 // Consumer refresh token: absolute 90d window anchored at first login
 // (`loginAt`). Rotation reuses the original absolute expiry instead of
 // extending it, so day 90 always forces re-login.
 function createRefreshToken(user, passwordHash, loginAt, absoluteExpSeconds) {
   const claims = { role: user.role, loginAt };
   if (passwordHash) claims.pwd = passwordFingerprint(passwordHash);
+  if (user.email) claims.eml = emailStateFingerprint(user.email);
   const nowSeconds = Math.floor(Date.now() / 1000);
   const remaining = Number.isFinite(absoluteExpSeconds)
     ? Math.max(60, absoluteExpSeconds - nowSeconds)
@@ -599,6 +607,11 @@ export async function refreshSession(req, res) {
       clearSessionCookie(res, req);
       clearRefreshCookie(res, req);
       return res.status(401).json({ success: false, message: "Your password was changed. Please sign in again." });
+    }
+    if (payload.eml && account.email && payload.eml !== emailStateFingerprint(account.email)) {
+      clearSessionCookie(res, req);
+      clearRefreshCookie(res, req);
+      return res.status(401).json({ success: false, message: "Your email was changed. Please sign in again." });
     }
     const requestFingerprint = req.get("x-device-fingerprint");
     // Fail closed: no enrolled (unexpired) device, or no match, rejects the
@@ -986,9 +999,14 @@ export async function completeConsumerEmailChange(req, res) {
       : req.user.role === "meter-reader"
         ? await updateMeterReader(req.user.id, { email: newEmail })
         : await updateConsumer(req.user.id, { email: newEmail });
-    // Email is part of the account identity: end the session so the user
-    // signs in again with the updated credentials instead of hitting a 401
-    // that surfaces as a generic "Session expired" notice.
+    // Email is part of the sign-in identity. Revoke every enrolled browser
+    // and PWA so changing it has the same all-device logout behavior as a
+    // password change.
+    await removeAllDeviceFingerprints(req.user.id, req.user.role);
+    if (["admin", "super-admin"].includes(req.user.role)) {
+      await revokeAdminTrustedDevices(req.user.id);
+      clearTrustedDeviceCookie(res, req.user.role, req);
+    }
     clearSessionCookie(res, req);
     clearRefreshCookie(res, req);
     return res.status(200).json({ success: true, message: "Your email address has been changed successfully. Please sign in again.", email: updated.email });

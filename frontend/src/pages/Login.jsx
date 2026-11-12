@@ -48,6 +48,7 @@ export default function Login() {
   const [lockedIdentifier, setLockedIdentifier] = useState("");
   const [otpExpiresAt, setOtpExpiresAt] = useState(null);
   const [otpSecondsLeft, setOtpSecondsLeft] = useState(300);
+  const [sessionCheckComplete, setSessionCheckComplete] = useState(false);
 
   useEffect(() => {
     // Async server verify (cached 5 min): the sync storage check trusted
@@ -56,18 +57,25 @@ export default function Login() {
     let cancelled = false;
     // A persistent HttpOnly cookie may outlive the tab's stored identity.
     // Ask the server even when storage is empty (including older PWA builds).
-    hasVerifiedSession().then((ok) => {
-      if (!ok || cancelled) return;
-      const account = getStoredAccount();
-      const destination = accountDestinations[account?.role];
-      if (destination) navigate(destination, { replace: true });
-    });
+    hasVerifiedSession()
+      .then((ok) => {
+        if (!ok || cancelled) return;
+        const account = getStoredAccount();
+        const destination = accountDestinations[account?.role];
+        if (destination) navigate(destination, { replace: true });
+      })
+      .finally(() => {
+        if (!cancelled) setSessionCheckComplete(true);
+      });
     return () => {
       cancelled = true;
     };
   }, [navigate]);
 
   useEffect(() => {
+    // Session verification can discover an invalid cookie after this page has
+    // already mounted. Wait for that check so its notice flag is not missed.
+    if (!sessionCheckComplete) return;
     const wasExpired = location.state?.sessionExpired === true;
     const wasInactive = location.state?.sessionInactive === true;
     const wasPasswordChanged = location.state?.passwordChanged === true;
@@ -147,7 +155,7 @@ export default function Login() {
     }
     // Clear one-time router state on mount only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [sessionCheckComplete]);
 
   useEffect(() => {
     if (lockSeconds <= 0) return undefined;
