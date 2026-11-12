@@ -82,14 +82,19 @@ function YearlyConsumptionTrend() {
 
       const lastFiveYears = normalizedHistory.slice(-5);
 
-      const predictedValue = Number(
+      const rawPredictedValue =
         predictionData?.prediction ??
           predictionData?.predictedConsumption ??
           predictionData?.predicted_consumption ??
           predictionData?.forecast ??
-          predictionData?.value ??
-          0,
-      );
+          predictionData?.value;
+      const hasPrediction = rawPredictedValue !== null && rawPredictedValue !== undefined && rawPredictedValue !== "";
+      const predictedValue = hasPrediction ? Number(rawPredictedValue) : null;
+
+      if (!hasPrediction || !Number.isFinite(predictedValue)) {
+        setChartData([]);
+        return;
+      }
 
       const latestHistoricalYear =
         lastFiveYears.length > 0
@@ -118,7 +123,7 @@ function YearlyConsumptionTrend() {
         {
           year: String(finalPredictionYear),
           consumption: null,
-          predicted: Number.isFinite(predictedValue) ? predictedValue : 0,
+          predicted: predictedValue,
           isPrediction: true,
         },
       ];
@@ -279,11 +284,11 @@ function YearlyConsumptionTrend() {
         <div className="flex min-h-72 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6">
           <div className="text-center">
             <h3 className="font-semibold text-slate-700">
-              No yearly data available
+              No forecast yet
             </h3>
 
             <p className="mt-2 text-sm text-slate-500">
-              Yearly consumption history will appear once records are available.
+              A yearly forecast will appear after the system generates one.
             </p>
           </div>
         </div>

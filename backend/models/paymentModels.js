@@ -1,5 +1,5 @@
 import { supabase } from "../config/supabase.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { fetchAllPages } from "../utils/supabasePagination.js";
 
 const PAYMENT_FIELDS =
@@ -182,7 +182,7 @@ export async function attachAllocationReceiptDetails(records) {
     const chunk = keys.slice(offset, offset + 100);
     const { data, error } = await fetchAllPages(() => supabase
       .from("payment_waterfall_requests")
-      .select("request_key, request_data, result_data")
+      .select("request_key, request_data, result_data, created_at")
       .in("request_key", chunk)
       .order("request_key", { ascending: true }));
     if (error) throw createError("Unable to retrieve original payment receipt details.", 503);
@@ -192,9 +192,22 @@ export async function attachAllocationReceiptDetails(records) {
     const key = requestKey(record);
     const { idempotency_key: internalKey, billing: ownerJoin, ...payment } = record;
     void internalKey; void ownerJoin;
-    if (!key) return payment;
+    if (!key) {
+      return {
+        ...payment,
+        payment_group_id: `payment-${payment.id}`,
+        payment_group_created_at: payment.created_at,
+        allocation_cash_received: Number(payment.amount_tendered ?? payment.total_paid ?? 0),
+        allocation_change_given: Number(payment.change_given ?? 0),
+        allocation_total_applied: Number(payment.total_paid ?? 0),
+        cash_received_unavailable: false,
+      };
+    }
     const request = requests.get(key);
+    const groupHash = createHash("sha256").update(key).digest("hex").slice(0, 16);
     return { ...payment,
+      payment_group_id: `waterfall-${groupHash}`,
+      payment_group_created_at: request?.created_at ?? payment.created_at,
       allocation_cash_received: request?.request_data?.amount_tendered ?? null,
       allocation_change_given: request?.result_data?.change_given ?? null,
       allocation_total_applied: request?.result_data?.total_applied ?? null,
@@ -303,6 +316,8 @@ export async function createWaterfallPayment({
   });
   if (error) throw toPaymentError(error.message, "Failed to record payment.");
   const receiptPayments = (data?.payments ?? []).map((payment) => ({ ...payment,
+    payment_group_id: `waterfall-${createHash("sha256").update(normalizedKey).digest("hex").slice(0, 16)}`,
+    payment_group_created_at: payment.created_at ?? new Date().toISOString(),
     allocation_cash_received: tendered,
     allocation_change_given: Number(data?.change_given ?? 0),
     allocation_total_applied: Number(data?.total_applied ?? 0),

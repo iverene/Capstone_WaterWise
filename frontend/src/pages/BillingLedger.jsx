@@ -64,7 +64,7 @@ export default function BillingLedger({
   const [requestVersion, setRequestVersion] = useState(0);
   const [periodFilter, setPeriodFilter] = useState("all");
   const requestedStatus = searchParams.get("status");
-  const statusFilter = ["outstanding", "Paid", "Partially Paid", "Unpaid", "Overdue"].includes(requestedStatus) ? requestedStatus : "all";
+  const statusFilter = ["outstanding", "Paid", "Partially Paid", "Overdue"].includes(requestedStatus) ? requestedStatus : "all";
   const setStatusFilter = (status) => {
     const nextParams = new URLSearchParams(searchParams);
     if (status === "all") nextParams.delete("status");
@@ -244,10 +244,9 @@ export default function BillingLedger({
               onValueChange={setStatusFilter}
               options={[
                 { label: "All statuses", value: "all" },
-                { label: "All unpaid bills", value: "outstanding" },
+                { label: "Unpaid", value: "outstanding" },
                 { label: "Paid", value: "Paid" },
                 { label: "Partially paid", value: "Partially Paid" },
-                { label: "Unpaid", value: "Unpaid" },
                 { label: "Overdue", value: "Overdue" },
               ]}
               value={statusFilter}
@@ -278,10 +277,9 @@ export default function BillingLedger({
                 onValueChange: setStatusFilter,
                 options: [
                   { label: "All statuses", value: "all" },
-                { label: "All unpaid bills", value: "outstanding" },
+                  { label: "Unpaid", value: "outstanding" },
                   { label: "Paid", value: "Paid" },
                   { label: "Partially paid", value: "Partially Paid" },
-                  { label: "Unpaid", value: "Unpaid" },
                   { label: "Overdue", value: "Overdue" },
                 ],
                 value: statusFilter,

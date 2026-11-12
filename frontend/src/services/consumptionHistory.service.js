@@ -20,6 +20,10 @@ function toUsageRecord(record) {
     readingDate: record.reading_date,
     previousReading: Number(record.previous_reading),
     currentReading: Number(record.present_reading),
+    carriedConsumption: Number(record.carried_consumption ?? 0),
+    readingSource: record.reading_source ?? "actual",
+    meterIncidentId: record.meter_incident_id ?? null,
+    newBaseline: record.new_baseline == null ? null : Number(record.new_baseline),
     volume: consumption,
   };
 }

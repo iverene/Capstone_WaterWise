@@ -1,5 +1,6 @@
 import { FiDownload, FiPrinter } from "react-icons/fi";
 import { ReceiptText } from "lucide-react";
+import { useState } from "react";
 import { downloadReceiptImage } from "../utils/downloadReceiptImage";
 import LoadingSkeleton from "./LoadingSkeleton";
 import Modal from "./Modal";
@@ -38,6 +39,7 @@ function ArrearsStat({ label, testId, value }) {
 
 export default function ConsumptionReceiptModal({ isOpen, loading = false, onClose, onViewPaymentReceipt, receiptData, residentName }) {
   const toast = useToast();
+  const [isDownloading, setIsDownloading] = useState(false);
   if (!isOpen) return null;
   if (loading || !receiptData) {
     return (
@@ -95,9 +97,13 @@ export default function ConsumptionReceiptModal({ isOpen, loading = false, onClo
   const totalArrears = arrears30Days + arrears60Days + arrears90Days;
   const totalOverallBill = baselineBill + totalArrears;
 
-  const handleDownload = () => {
-    downloadReceiptImage({
-      filename: `${meterName}-consumption-receipt.png`,
+  const handleDownload = async () => {
+    if (isDownloading) return;
+    const filename = `${meterName}-consumption-receipt.png`;
+    setIsDownloading(true);
+    try {
+      await downloadReceiptImage({
+      filename,
       title: "Consumption Receipt",
       lines: [
         ["Meter Name", meterName],
@@ -123,8 +129,13 @@ export default function ConsumptionReceiptModal({ isOpen, loading = false, onClo
         ["Over 90 Days", `₱${arrears90Days.toFixed(2)}`],
         ["Total Overall Bill", `₱${totalOverallBill.toFixed(2)}`],
       ],
-    });
-    toast.success("Receipt downloaded", `${meterName}-consumption-receipt.png was saved.`);
+      });
+      toast.success("Download started", `${filename} is being saved to your device.`);
+    } catch {
+      toast.error("Download failed", "The consumption receipt could not be prepared. Please try again.");
+    } finally {
+      setIsDownloading(false);
+    }
   };
 
   const handlePrint = () => {
@@ -142,9 +153,10 @@ export default function ConsumptionReceiptModal({ isOpen, loading = false, onClo
       headerActions={
         <>
           <button
-            aria-label="Download consumption receipt"
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-water-600 sm:h-11 sm:w-11 sm:rounded-xl"
+            aria-label={isDownloading ? "Preparing consumption receipt" : "Download consumption receipt"}
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-water-600 disabled:cursor-wait disabled:opacity-50 sm:h-11 sm:w-11 sm:rounded-xl"
             data-testid="download-official-receipt-image"
+            disabled={isDownloading}
             onClick={handleDownload}
             type="button"
           >

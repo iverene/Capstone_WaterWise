@@ -225,14 +225,14 @@ function PerPurokConsumptionTrend() {
           }));
         }
 
-        const predictionValue = Number(
+        const rawPredictionValue =
           purokPrediction?.prediction ??
             purokPrediction?.predictedConsumption ??
             purokPrediction?.predicted_consumption ??
             purokPrediction?.forecast ??
-            purokPrediction?.value ??
-            0,
-        );
+            purokPrediction?.value;
+        const hasPrediction = rawPredictionValue !== null && rawPredictionValue !== undefined && rawPredictionValue !== "";
+        const predictionValue = hasPrediction ? Number(rawPredictionValue) : null;
 
         const connectedHistory = windowHistory.map((record, index) => ({
           ...record,
@@ -267,15 +267,14 @@ function PerPurokConsumptionTrend() {
 
             consumption: null,
 
-            predicted: Number.isFinite(predictionValue) ? predictionValue : 0,
+            predicted: predictionValue,
 
             isPrediction: true,
           },
         ];
 
         combinedData[purokName] = {
-          chartData:
-            windowHistory.some((record) => record.consumption > 0) || predictionValue > 0 ? chartData : [],
+          chartData: Number.isFinite(predictionValue) ? chartData : [],
 
           predictedConsumption: predictionValue,
         };
@@ -592,7 +591,7 @@ h-60
                   )}
                   {chartData.length === 0 && (
                     <div className="flex h-full items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white p-4 text-center">
-                      <p className="text-sm text-slate-500">No consumption history is available for {purok}.</p>
+                      <p className="text-sm text-slate-500">No forecast yet for {purok}.</p>
                     </div>
                   )}
                 </div>

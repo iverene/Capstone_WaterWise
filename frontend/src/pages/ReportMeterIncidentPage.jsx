@@ -697,7 +697,6 @@ export default function ReportMeterIncidentPage() {
   };
 
   const hasSearchFilters = Boolean(query.trim()) || purok !== "all";
-  const isFiltered = hasSearchFilters || meterFilter !== "all";
 
   return (
     <main className="space-y-4 sm:space-y-6">
@@ -805,11 +804,6 @@ export default function ReportMeterIncidentPage() {
         />
       </div>
 
-      <p className="px-1 text-xs font-semibold text-water-700">
-        {meterFilter === "changed"
-          ? "Showing residents with a meter change waiting for their next reading."
-          : "Showing all residents, including those with a meter change."}
-      </p>
       {meterFilterError && (
         <div
           className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800"
@@ -819,25 +813,12 @@ export default function ReportMeterIncidentPage() {
         </div>
       )}
 
-      <div className="flex items-center justify-between gap-3 px-1">
+      <div className="flex items-center gap-3 px-1">
         <p className="text-xs font-semibold text-slate-500">
           {loading
             ? "Loading residents…"
             : `${matchingConsumers.length} of ${consumers.length} resident${consumers.length === 1 ? "" : "s"}${meterFilter === "changed" ? " with a meter change" : ""}${hasSearchFilters ? " matching" : ""}`}
         </p>
-        {isFiltered && (
-          <button
-            className="text-xs font-bold text-water-700 hover:underline"
-            onClick={() => {
-              setQuery("");
-              setPurok("all");
-              setMeterFilter("all");
-            }}
-            type="button"
-          >
-            Clear filters
-          </button>
-        )}
       </div>
 
       {loading ? (

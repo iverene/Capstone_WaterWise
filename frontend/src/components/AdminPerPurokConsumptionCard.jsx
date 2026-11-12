@@ -57,19 +57,19 @@ export default function AdminPerPurokConsumptionCard() {
           puroks.find(
             (item) => item?.name === purokName || item?.purok === purokName,
           ) ?? {};
-        const value = Number(
+        const rawValue =
           record?.value ??
             record?.prediction ??
             record?.predictedConsumption ??
             record?.predicted_consumption ??
-            record?.forecast ??
-            0,
-        );
-        return { purok: purokName, value: Number.isFinite(value) ? value : 0 };
+            record?.forecast;
+        const hasValue = rawValue !== null && rawValue !== undefined && rawValue !== "";
+        const value = hasValue ? Number(rawValue) : null;
+        return { purok: purokName, value: Number.isFinite(value) ? value : null };
       }),
     [puroks],
   );
-  const hasForecast = forecastRecords.some((record) => record.value > 0);
+  const hasForecast = forecastRecords.some((record) => record.value !== null);
 
   return (
     <section
@@ -141,7 +141,7 @@ export default function AdminPerPurokConsumptionCard() {
           </div>
           {hasForecast ? null : (
             <p className="mt-4 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-sm text-slate-500">
-              No positive {period.toLowerCase()} purok forecasts are available yet.
+              No forecast yet. A {period.toLowerCase()} purok forecast will appear after the system generates one.
             </p>
           )}
         </>
