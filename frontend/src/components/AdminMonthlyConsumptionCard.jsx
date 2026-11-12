@@ -14,18 +14,18 @@ export default function AdminMonthlyConsumptionCard({ compact = false }) {
       setLoading(true);
       setError("");
       const response = await fetchOverallMonthlyPrediction();
-      const data = response?.data ?? response;
+      const data = response?.data?.data ?? response?.data ?? response;
       const predictedValue =
         data?.prediction ??
         data?.predictedConsumption ??
         data?.predicted_consumption ??
         data?.forecast ??
-        data?.value ??
-        0;
+        data?.value;
       const period =
         data?.predictionMonth ?? data?.prediction_month ?? data?.month ?? data?.period ?? "";
       const numericValue = Number(predictedValue);
-      setPrediction(Number.isFinite(numericValue) ? numericValue : 0);
+      const hasPrediction = predictedValue !== null && predictedValue !== undefined && predictedValue !== "";
+      setPrediction(hasPrediction && Number.isFinite(numericValue) ? numericValue : null);
       setPredictionPeriod(period);
     } catch (requestError) {
       setError(
@@ -46,14 +46,15 @@ export default function AdminMonthlyConsumptionCard({ compact = false }) {
   return (
     <AnalyticsMetricCard
       compact={compact}
-      description={predictionPeriod ? `Forecast for ${predictionPeriod}` : "Expected demand for the next month"}
+      description={prediction === null ? "No forecast has been generated yet." : predictionPeriod ? `Forecast for ${predictionPeriod}` : "Expected demand for the next month"}
       error={error}
       icon={Droplets}
       label="Next-Month Forecast"
       loading={loading}
       onRefresh={loadPrediction}
       testId="monthly-consumption-card"
-      value={Number(prediction ?? 0).toLocaleString("en-PH", { maximumFractionDigits: 2 })}
+      unit={prediction === null ? "" : "m³"}
+      value={prediction === null ? "No forecast yet" : Number(prediction).toLocaleString("en-PH", { maximumFractionDigits: 2 })}
     />
   );
 }

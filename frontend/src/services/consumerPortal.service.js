@@ -277,31 +277,82 @@ export async function fetchBillingLedger(options) {
     const createdComparison = String(right.created_at ?? "").localeCompare(String(left.created_at ?? ""));
     return createdComparison || Number(right.id ?? 0) - Number(left.id ?? 0);
   });
-  const payments = paymentRecords.map((record) => {
+  const paymentGroups = new Map();
+  paymentRecords.forEach((record) => {
     const bill = billsById.get(record.billing_id);
     const remainingBalance = Number(record.remaining_balance ?? 0);
-    const statusAfterPayment = remainingBalance === 0 ? "Paid" : "Partially Paid";
-    return {
+    const groupId = record.payment_group_id ?? `payment-${record.id}`;
+    const allocation = {
       id: record.id,
       billingId: record.billing_id,
       invoiceNumber: bill?.invoiceNumber ?? `INV-${record.billing_id}`,
+      billingPeriod: bill?.billingPeriod ?? "Not available",
+      amountApplied: Number(record.total_paid ?? 0),
+      balanceAfterPayment: remainingBalance,
+      statusAfterPayment: remainingBalance === 0 ? "Paid" : "Partially Paid",
+    };
+    const existing = paymentGroups.get(groupId);
+    if (existing) {
+      existing.allocations.push(allocation);
+      existing.paymentIds.push(Number(record.id));
+      return;
+    }
+    paymentGroups.set(groupId, {
+      id: groupId,
+      paymentIds: [Number(record.id)],
+      allocations: [allocation],
       consumerName: composeProfileName(profile),
       paymentDate: record.payment_date,
       paymentMethod: record.payment_method ?? "Cash",
       referenceNumber: record.reference_number ?? "",
-      amountPaid: Number(record.total_paid ?? 0),
-      amountTendered: record.cash_received_unavailable ? null : Number(record.allocation_cash_received ?? record.amount_tendered ?? record.total_paid ?? 0),
+      amountReceived: record.cash_received_unavailable
+        ? null
+        : Number(record.allocation_cash_received ?? record.amount_tendered ?? record.total_paid ?? 0),
       cashReceivedUnavailable: Boolean(record.cash_received_unavailable),
-      allocationTotalApplied: record.allocation_total_applied == null ? null : Number(record.allocation_total_applied),
+      recordedTotalApplied: record.allocation_total_applied == null
+        ? null
+        : Number(record.allocation_total_applied),
       changeGiven: Number(record.allocation_change_given ?? record.change_given ?? 0),
+      createdAt: record.payment_group_created_at ?? record.created_at,
+    });
+  });
+
+  const payments = [...paymentGroups.values()].map((payment) => {
+    payment.allocations.sort((left, right) => Number(left.id) - Number(right.id));
+    const rowAppliedTotal = payment.allocations.reduce(
+      (total, allocation) => total + allocation.amountApplied,
+      0,
+    );
+    const totalApplied = payment.recordedTotalApplied ?? rowAppliedTotal;
+    const amountReceivedEstimated = payment.amountReceived == null;
+    const remainingBalance = payment.allocations.reduce(
+      (total, allocation) => total + allocation.balanceAfterPayment,
+      0,
+    );
+    const sortedIds = [...payment.paymentIds].sort((left, right) => left - right);
+    const transactionNumber = sortedIds.length === 1
+      ? `PAY-${sortedIds[0]}`
+      : `PAY-${sortedIds[0]}–${sortedIds.at(-1)}`;
+    const invoiceNumbers = payment.allocations.map((allocation) => allocation.invoiceNumber);
+    return {
+      ...payment,
+      transactionNumber,
+      invoiceNumbers,
+      invoiceNumber: invoiceNumbers.length === 1 ? invoiceNumbers[0] : `${invoiceNumbers.length} invoices`,
+      amountPaid: totalApplied,
+      totalApplied,
+      amountReceived: amountReceivedEstimated ? totalApplied : payment.amountReceived,
+      amountReceivedEstimated,
+      amountTendered: amountReceivedEstimated ? totalApplied : payment.amountReceived,
+      allocationTotalApplied: totalApplied,
       remainingBalance,
       balanceAfterPayment: remainingBalance,
-      paymentStatus: statusAfterPayment,
-      statusAfterPayment,
-      currentBillStatus: bill?.status ?? statusAfterPayment,
-      currentBillRemainingBalance: Number(bill?.remainingBalance ?? remainingBalance),
-      createdAt: record.created_at,
+      paymentStatus: remainingBalance === 0 ? "Paid" : "Partially Paid",
+      statusAfterPayment: remainingBalance === 0 ? "Paid" : "Partially Paid",
     };
+  }).sort((left, right) => {
+    const createdComparison = String(right.createdAt ?? "").localeCompare(String(left.createdAt ?? ""));
+    return createdComparison || Math.max(...right.paymentIds) - Math.max(...left.paymentIds);
   });
 
   return {

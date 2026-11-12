@@ -18,7 +18,7 @@ function fitText(context, value, maxWidth) {
   return `${shortened}…`;
 }
 
-export function downloadReceiptImage({
+export async function downloadReceiptImage({
   filename = "waterwise-receipt.png",
   highlightLastLine = true,
   lines = [],
@@ -91,21 +91,43 @@ export function downloadReceiptImage({
   context.lineWidth = 1;
 
   regularLines.forEach(([label, value]) => {
-    context.beginPath();
-    context.moveTo(left, y);
-    context.lineTo(right, y);
-    context.stroke();
+    const normalizedLabel = String(label ?? "").trim();
+    const isStatusLine = normalizedLabel.toLowerCase() === "status";
+    const isInvoiceAppliedLine = / — Applied$/i.test(normalizedLabel);
+    const isInvoiceBalanceLine = / — Balance After$/i.test(normalizedLabel);
+    const isInvoiceLine = isInvoiceAppliedLine || isInvoiceBalanceLine;
+    const lineLeft = isInvoiceLine ? left + 18 : left;
+    const lineRight = isInvoiceLine ? right - 18 : right;
+
+    if (isInvoiceAppliedLine) {
+      context.fillStyle = "#F8FAFC";
+      context.strokeStyle = COLORS.border;
+      context.lineWidth = 1.5;
+      context.beginPath();
+      context.roundRect(left, y + 6, right - left, rowHeight * 2 - 12, 14);
+      context.fill();
+      context.stroke();
+    } else if (!isInvoiceBalanceLine) {
+      context.strokeStyle = COLORS.border;
+      context.lineWidth = 1;
+      context.beginPath();
+      context.moveTo(left, y);
+      context.lineTo(right, y);
+      context.stroke();
+    }
 
     const baseline = y + 36;
     context.textAlign = "left";
     context.fillStyle = COLORS.muted;
     context.font = "600 16px Inter, system-ui, sans-serif";
-    context.fillText(fitText(context, label, 330), left, baseline);
+    context.fillText(fitText(context, label, isInvoiceLine ? 360 : 330), lineLeft, baseline);
 
     context.textAlign = "right";
-    context.fillStyle = COLORS.text;
-    context.font = "700 17px ui-monospace, SFMono-Regular, Menlo, monospace";
-    context.fillText(fitText(context, value, valueWidth), right, baseline);
+    context.fillStyle = isStatusLine ? COLORS.accent : COLORS.text;
+    context.font = isStatusLine
+      ? "600 16px Inter, system-ui, sans-serif"
+      : "700 17px ui-monospace, SFMono-Regular, Menlo, monospace";
+    context.fillText(fitText(context, value, valueWidth), lineRight, baseline);
     y += rowHeight;
   });
 
@@ -136,8 +158,18 @@ export function downloadReceiptImage({
     cardY + cardHeight - 28,
   );
 
+  const blob = await new Promise((resolve, reject) => {
+    canvas.toBlob((generatedBlob) => {
+      if (generatedBlob) resolve(generatedBlob);
+      else reject(new Error("Unable to generate receipt image."));
+    }, "image/png");
+  });
+  const url = window.URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.download = filename;
-  link.href = canvas.toDataURL("image/png");
+  link.href = url;
+  document.body.appendChild(link);
   link.click();
+  link.remove();
+  window.setTimeout(() => window.URL.revokeObjectURL(url), 0);
 }

@@ -17,13 +17,17 @@ const shortMonthFormatter = new Intl.DateTimeFormat("en-PH", {
 });
 
 function getConsumption(record) {
+  const recordedConsumption = Number(record.volume ?? record.consumption);
+  if (Number.isFinite(recordedConsumption)) {
+    return Number(recordedConsumption.toFixed(1));
+  }
   if (
     typeof record.currentReading === "number" &&
     typeof record.previousReading === "number"
   ) {
-    return Number((record.currentReading - record.previousReading).toFixed(1));
+    return Number(Math.max(record.currentReading - record.previousReading, 0).toFixed(1));
   }
-  return Number(record.volume ?? record.consumption ?? 0);
+  return 0;
 }
 
 function normalizeTrendRecord(record) {
@@ -49,9 +53,11 @@ function UsageTooltip({ active, payload }) {
       labelFormatter={(_, record) => record.month}
       payload={payload}
       supportingFormatter={(record) =>
-        typeof record.previousReading === "number" && typeof record.currentReading === "number"
-          ? `Meter: ${record.previousReading.toLocaleString()} to ${record.currentReading.toLocaleString()} m³`
-          : null
+        Number(record.carriedConsumption ?? 0) > 0
+          ? `Meter replacement: ${Number(record.carriedConsumption).toLocaleString()} m³ carried + ${Math.max(Number(record.consumption ?? 0) - Number(record.carriedConsumption), 0).toLocaleString()} m³ new meter`
+          : typeof record.previousReading === "number" && typeof record.currentReading === "number"
+            ? `Meter: ${record.previousReading.toLocaleString()} to ${record.currentReading.toLocaleString()} m³`
+            : null
       }
       valueFormatter={(amount) => Number(amount).toLocaleString("en-PH", { maximumFractionDigits: 1 })}
       valueLabel="used"

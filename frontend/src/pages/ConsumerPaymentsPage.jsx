@@ -82,7 +82,7 @@ function MobilePaymentCard({ onViewReceipt, payment }) {
     <li className="grid grid-cols-2 gap-x-3 gap-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
       <div className="min-w-0">
         <span className={fieldLabel}>Transaction</span>
-        <span className="block truncate font-mono text-xs font-bold text-navy-900">PAY-{payment.id}</span>
+        <span className="block truncate font-mono text-xs font-bold text-navy-900">{payment.transactionNumber}</span>
         <span className="mt-0.5 block truncate text-[11px] font-semibold text-slate-500">{payment.paymentStatus}</span>
       </div>
       <div className="min-w-0">
@@ -90,17 +90,19 @@ function MobilePaymentCard({ onViewReceipt, payment }) {
         <span className={`${fieldValue} font-mono`}>{payment.paymentDate}</span>
       </div>
       <div className="min-w-0">
-        <span className={fieldLabel}>Amount paid</span>
-        <span className="block truncate font-mono text-xs font-bold tabular-nums text-navy-900">{currency(payment.amountPaid)}</span>
+        <span className={fieldLabel}>Invoices</span>
+        <span className={fieldValue}>{payment.invoiceNumbers.join(", ")}</span>
       </div>
       <div className="min-w-0">
-        <span className={fieldLabel}>Remaining balance</span>
-        <span className={`${fieldValue} block font-mono tabular-nums`}>{currency(payment.balanceAfterPayment)}</span>
+        <span className={fieldLabel}>Amount paid</span>
+        <span className="block truncate font-mono text-xs font-bold tabular-nums text-navy-900">
+          {currency(payment.amountReceived)}
+        </span>
       </div>
       <div className="min-w-0">
         <span className={fieldLabel}>Receipt</span>
         <button
-          aria-label={`View receipt for payment PAY-${payment.id}`}
+          aria-label={`View receipt for payment ${payment.transactionNumber}`}
           className="inline-flex h-6 w-6 items-center justify-start text-slate-600 hover:text-water-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-water-600"
           onClick={() => onViewReceipt(payment)}
           type="button"
@@ -152,7 +154,7 @@ export default function ConsumerPaymentsPage() {
   const requestedPaymentId = Number(searchParams.get("paymentId"));
   const requestedPayment = useMemo(() => {
     if (!Number.isInteger(requestedPaymentId) || requestedPaymentId < 1) return null;
-    return payments.find((item) => Number(item.id) === requestedPaymentId) ?? null;
+    return payments.find((item) => item.paymentIds.includes(requestedPaymentId)) ?? null;
   }, [payments, requestedPaymentId]);
   const activePayment = selectedPayment ?? requestedPayment;
 
@@ -175,7 +177,7 @@ export default function ConsumerPaymentsPage() {
     ? payments
     : payments.filter((payment) => String(payment.paymentDate ?? "").startsWith(paymentMonth));
 
-  const totalPaid = visiblePayments.reduce((total, payment) => total + Number(payment.amountPaid ?? 0), 0);
+  const totalReceived = visiblePayments.reduce((total, payment) => total + Number(payment.amountReceived ?? 0), 0);
   const latestPayment = visiblePayments[0] ?? null;
 
   const retry = () => {
@@ -206,7 +208,7 @@ export default function ConsumerPaymentsPage() {
               icon={Banknote}
               title="Total paid"
               transactionCount={visiblePayments.length}
-              value={currency(totalPaid)}
+              value={currency(totalReceived)}
             />
           </section>
 
@@ -241,11 +243,10 @@ export default function ConsumerPaymentsPage() {
             ariaLabel="Your payment history"
             columns={[
               { key: "transaction", label: "Transaction" },
-              { key: "bill", label: "Bill" },
+              { key: "bill", label: "Invoices" },
               { key: "date", label: "Payment Date" },
               { key: "method", label: "Method" },
-              { key: "amount", label: "Amount Paid", className: "text-right" },
-              { key: "balance", label: "Remaining Balance", className: "text-right" },
+              { key: "received", label: "Amount Paid", className: "text-right" },
               { key: "receipt", label: "Receipt", className: "text-right" },
             ]}
             data={visiblePayments}
@@ -257,16 +258,22 @@ export default function ConsumerPaymentsPage() {
             renderRow={(payment) => (
               <>
                 <td className="font-mono font-bold text-navy-900 md:px-4 md:py-4">
-                  <span className="block">PAY-{payment.id}</span>
+                  <span className="block">{payment.transactionNumber}</span>
                   <span className="mt-0.5 block text-xs font-semibold text-slate-500">{payment.paymentStatus}</span>
                 </td>
-                <td className="font-mono font-semibold text-slate-700 md:px-4 md:py-4">{payment.invoiceNumber}</td>
+                <td className="font-mono font-semibold text-slate-700 md:px-4 md:py-4">
+                  <span className="block">{payment.invoiceNumber}</span>
+                  {payment.invoiceNumbers.length > 1 && (
+                    <span className="mt-0.5 block max-w-48 text-xs font-medium text-slate-500">{payment.invoiceNumbers.join(", ")}</span>
+                  )}
+                </td>
                 <td className="font-mono text-slate-700 md:px-4 md:py-4">{payment.paymentDate}</td>
                 <td className="font-semibold text-slate-700 md:px-4 md:py-4">{payment.paymentMethod}</td>
-                <td className="font-mono font-bold tabular-nums text-navy-900 md:px-4 md:py-4 md:text-right">{currency(payment.amountPaid)}</td>
-                <td className="font-mono tabular-nums text-slate-700 md:px-4 md:py-4 md:text-right">{currency(payment.balanceAfterPayment)}</td>
+                <td className="font-mono font-bold tabular-nums text-navy-900 md:px-4 md:py-4 md:text-right">
+                  {currency(payment.amountReceived)}
+                </td>
                 <td className="md:px-4 md:py-4 md:text-right">
-                  <button aria-label={`View receipt for payment PAY-${payment.id}`} className="inline-flex min-h-11 w-11 items-center justify-center text-slate-600 hover:text-water-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-water-600" onClick={() => setSelectedPayment(payment)} type="button">
+                  <button aria-label={`View receipt for payment ${payment.transactionNumber}`} className="inline-flex min-h-11 w-11 items-center justify-center text-slate-600 hover:text-water-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-water-600" onClick={() => setSelectedPayment(payment)} type="button">
                     <Eye aria-hidden="true" className="h-4 w-4" />
                   </button>
                 </td>
