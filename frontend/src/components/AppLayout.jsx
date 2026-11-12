@@ -619,13 +619,25 @@ export default function AppLayout({ children }) {
 
       {!isOnline && (
         <div
-          className="sticky top-16 z-30 flex min-h-9 items-center justify-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-center text-xs font-semibold text-amber-800 sm:min-h-11 sm:text-sm"
+          className="sticky top-0 z-30 flex min-h-11 items-center justify-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-center text-xs font-semibold leading-5 text-amber-800 sm:text-sm"
           role="status"
         >
           <FiWifiOff aria-hidden="true" className="h-4 w-4 shrink-0" />
-          Offline mode · {activeRole === "meter-reader"
-            ? `${pendingOffline.readings} reading${pendingOffline.readings === 1 ? "" : "s"} and ${pendingOffline.incidents} meter incident${pendingOffline.incidents === 1 ? "" : "s"} safely stored on this device. Changes will be submitted after you reconnect.`
-            : "Changes will be submitted after you reconnect."}
+          <span>
+            <span className="font-bold">Offline mode</span>
+            {activeRole === "meter-reader" ? (
+              <>
+                <span className="sm:hidden">
+                  {` · ${pendingOffline.readings} reading${pendingOffline.readings === 1 ? "" : "s"} · ${pendingOffline.incidents} incident${pendingOffline.incidents === 1 ? "" : "s"} waiting to sync`}
+                </span>
+                <span className="hidden sm:inline">
+                  {` · ${pendingOffline.readings} reading${pendingOffline.readings === 1 ? "" : "s"} and ${pendingOffline.incidents} meter incident${pendingOffline.incidents === 1 ? "" : "s"} safely stored on this device. Changes will be submitted after you reconnect.`}
+                </span>
+              </>
+            ) : (
+              " · Changes will be submitted after you reconnect."
+            )}
+          </span>
         </div>
       )}
 
