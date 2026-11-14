@@ -29,7 +29,7 @@ function getStatusConfig(status) {
   };
 }
 
-function MobileBillCard({ canViewReceipt, highlighted = false, onViewReceipt, row, showConsumerDetails }) {
+function MobileBillCard({ canViewReceipt, highlighted = false, onViewReceipt, receiptLoading, row, showConsumerDetails, showReceiptColumn }) {
   const receiptAvailable = onViewReceipt && (canViewReceipt ? canViewReceipt(row) : true);
   const { Icon: StatusIcon, className: statusClassName } = getStatusConfig(row.status);
   const title = showConsumerDetails ? (row.consumerName ?? "Unknown consumer") : row.billingPeriod;
@@ -43,6 +43,7 @@ function MobileBillCard({ canViewReceipt, highlighted = false, onViewReceipt, ro
     <Wrapper
       aria-label={receiptAvailable ? `View receipt for ${title}` : undefined}
       className={`flex w-full items-start gap-3 rounded-2xl border p-4 text-left shadow-card ${highlighted ? "border-water-300 bg-water-50 ring-2 ring-water-200" : "border-slate-200 bg-white"} ${receiptAvailable ? "cursor-pointer transition-colors active:bg-slate-50" : ""}`}
+      disabled={receiptAvailable ? receiptLoading : undefined}
       onClick={receiptAvailable ? () => onViewReceipt(row) : undefined}
       type={receiptAvailable ? "button" : undefined}
     >
@@ -87,7 +88,7 @@ function MobileBillCard({ canViewReceipt, highlighted = false, onViewReceipt, ro
                 {statusLabel}
               </span>
             </span>
-            {receiptAvailable && (
+            {showReceiptColumn && receiptAvailable && (
               <span className="min-w-0">
                 <span className="mb-1 block text-[0.65rem] font-bold uppercase tracking-[0.08em] text-slate-400">Receipt</span>
                 <Eye aria-hidden="true" className="h-4 w-4 text-slate-500" />
@@ -120,7 +121,7 @@ function MobileBillCard({ canViewReceipt, highlighted = false, onViewReceipt, ro
             <span className="block truncate font-mono text-xs font-semibold tabular-nums text-slate-700">{"\u20B1"}{Number(row.outstandingBalance ?? row.amountDue ?? 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
           </span>
         )}
-        {showConsumerDetails && receiptAvailable && (
+        {showConsumerDetails && showReceiptColumn && receiptAvailable && (
           <span className="col-start-2 min-w-0">
             <span className="mb-1 block text-[0.65rem] font-bold uppercase tracking-[0.08em] text-slate-400">Receipt</span>
             <Eye aria-hidden="true" className="h-4 w-4 text-slate-500" />
@@ -138,8 +139,12 @@ export default function BillingHistoryTable({
   highlightedBillingId,
   historyData = [],
   onViewReceipt,
+  receiptLoading = false,
+  showReceiptColumn,
   showConsumerDetails = true,
 }) {
+  const receiptColumnVisible = showReceiptColumn ?? Boolean(onViewReceipt);
+
   return (
     <>
       <ul className="space-y-3 md:hidden">
@@ -155,8 +160,10 @@ export default function BillingHistoryTable({
                 canViewReceipt={canViewReceipt}
                 highlighted={Number(row.id) === Number(highlightedBillingId)}
                 onViewReceipt={onViewReceipt}
+                receiptLoading={receiptLoading}
                 row={row}
                 showConsumerDetails={showConsumerDetails}
+                showReceiptColumn={receiptColumnVisible}
               />
             </li>
           ))
@@ -179,7 +186,7 @@ export default function BillingHistoryTable({
         { key: "amount", label: "Total Bill", className: "text-right" },
         { key: "status", label: "Status", className: "text-center" },
         { key: "balance", label: "Balance", className: "text-right" },
-        ...(onViewReceipt ? [{ key: "receipt", label: "Receipt", className: "text-center" }] : []),
+        ...(receiptColumnVisible ? [{ key: "receipt", label: "Receipt", className: "text-center" }] : []),
       ]}
       data={historyData}
       emptyDescription={emptyDescription}
@@ -192,7 +199,7 @@ export default function BillingHistoryTable({
           : "hover:bg-slate-50"
       }`}
       tableClassName={`block w-full text-left text-sm md:table ${
-        showConsumerDetails ? "md:min-w-[1020px]" : onViewReceipt ? "md:min-w-[880px]" : "md:min-w-[760px]"
+        showConsumerDetails ? "md:min-w-[1020px]" : receiptColumnVisible ? "md:min-w-[880px]" : "md:min-w-[760px]"
       }`}
       testId="billing-history-table"
       renderRow={(row) => {
@@ -264,16 +271,21 @@ export default function BillingHistoryTable({
                 minimumFractionDigits: 2,
               })}
             </td>
-            {receiptAvailable && (
+            {receiptColumnVisible && (
               <td className="col-span-2 flex items-center justify-center md:col-span-1 md:table-cell md:px-4 md:py-4 md:text-center">
-                <button
-                  aria-label={`View receipt for ${row.billingPeriod}`}
-                  className="inline-flex min-h-11 w-11 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:border-water-300 hover:bg-water-50 hover:text-water-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-water-600"
-                  onClick={() => onViewReceipt(row)}
-                  type="button"
-                >
-                  <Eye aria-hidden="true" className="h-4 w-4" />
-                </button>
+                {receiptAvailable ? (
+                  <button
+                    aria-label={`View receipt for ${row.billingPeriod}`}
+                    className="inline-flex min-h-11 w-11 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:border-water-300 hover:bg-water-50 hover:text-water-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-water-600 disabled:cursor-wait disabled:opacity-60"
+                    disabled={receiptLoading}
+                    onClick={() => onViewReceipt(row)}
+                    type="button"
+                  >
+                    <Eye aria-hidden="true" className="h-4 w-4" />
+                  </button>
+                ) : (
+                  <span aria-label="Receipt unavailable" className="inline-flex min-h-11 w-11 items-center justify-center text-slate-300">—</span>
+                )}
               </td>
             )}
           </>
