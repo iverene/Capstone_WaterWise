@@ -135,6 +135,7 @@ function getPingThrottleMs() {
 
 async function pingBackendActivity() {
   if (!getStoredAccount()) return;
+  if (typeof navigator !== "undefined" && !navigator.onLine) return;
   const now = Date.now();
   if (now - lastPingAt < getPingThrottleMs()) return;
   if (pingInFlight) return;

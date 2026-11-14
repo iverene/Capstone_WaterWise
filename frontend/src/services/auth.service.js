@@ -12,6 +12,7 @@ import {
   storeSession,
 } from "./authToken";
 import { hasValidConsumerOfflineSnapshot } from "./offlineConsumerData";
+import { hasValidAdminOfflineSnapshot } from "./offlineAdminData";
 import { disableCurrentPushNotifications } from "./pushNotifications";
 
 export { ACCOUNT_STORAGE_KEY };
@@ -396,6 +397,11 @@ export async function hasVerifiedSession() {
       ) return true;
     }
   }
+  if (["admin", "super-admin"].includes(stored?.role)) {
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      if (await hasValidAdminOfflineSnapshot(stored.id)) return true;
+    }
+  }
   if (verifyInFlight) {
     try {
       return await verifyInFlight;
@@ -422,6 +428,9 @@ export async function hasVerifiedSession() {
           getPersistentConsumerUser()?.id === stored.id &&
           await hasValidConsumerOfflineSnapshot(stored.id)
         ) return true;
+      }
+      if ((!error?.response || status >= 500) && ["admin", "super-admin"].includes(stored?.role)) {
+        if (await hasValidAdminOfflineSnapshot(stored.id)) return true;
       }
       if (status === 401) {
         // A previously signed-in device can reach this path when its cookie is

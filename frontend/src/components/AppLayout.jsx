@@ -18,6 +18,8 @@ import { getCurrentAccount, logout } from "../services/auth.service";
 import { enableConsumerPushSessionPersistence, getStoredAccount } from "../services/authToken";
 import { isCanceledRequest } from "../services/apiClient";
 import { warmConsumerOfflineAccess } from "../services/consumerOfflineWarmup";
+import { warmAdminOfflineAccess } from "../services/adminOfflineWarmup";
+import { getLatestAdminCacheTime } from "../services/offlineAdminData";
 import {
   getPendingMeterIncidents,
   getPendingMeterReadings,
@@ -138,6 +140,7 @@ export default function AppLayout({ children }) {
   const [selectedNotification, setSelectedNotification] = useState(null);
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
   const [pendingOffline, setPendingOffline] = useState({ readings: 0, incidents: 0 });
+  const [adminCacheTime, setAdminCacheTime] = useState(null);
   const meterSyncInProgressRef = useRef(false);
   const pushToastIdRef = useRef(null);
   const isEnablingPushRef = useRef(false);
@@ -166,6 +169,17 @@ export default function AppLayout({ children }) {
   }, []);
 
   useEffect(() => {
+    const showAdminOfflineNotice = () => {
+      toast.info(
+        "Read-only offline mode",
+        "Reconnect to perform payments, corrections, publishing, or other administrative actions.",
+      );
+    };
+    window.addEventListener("waterwise:admin-offline-action-blocked", showAdminOfflineNotice);
+    return () => window.removeEventListener("waterwise:admin-offline-action-blocked", showAdminOfflineNotice);
+  }, [toast]);
+
+  useEffect(() => {
     if (activeRole !== "consumer" || !account?.id || !isOnline) return undefined;
     let timeoutId;
     let idleId;
@@ -185,6 +199,35 @@ export default function AppLayout({ children }) {
     }
 
     return () => {
+      if (idleId !== undefined) window.cancelIdleCallback(idleId);
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+    };
+  }, [account?.id, activeRole, isOnline]);
+
+  useEffect(() => {
+    if (!["admin", "super-admin"].includes(activeRole) || !account?.id) return undefined;
+    let cancelled = false;
+    const refreshCacheTime = () => {
+      void getLatestAdminCacheTime().then((cachedAt) => {
+        if (!cancelled) setAdminCacheTime(cachedAt);
+      }).catch(() => {
+        if (!cancelled) setAdminCacheTime(null);
+      });
+    };
+    const startWarmup = () => {
+      void warmAdminOfflineAccess().finally(refreshCacheTime);
+    };
+    refreshCacheTime();
+    window.addEventListener("waterwise:admin-cache-updated", refreshCacheTime);
+    let timeoutId;
+    let idleId;
+    if (isOnline) {
+      if ("requestIdleCallback" in window) idleId = window.requestIdleCallback(startWarmup, { timeout: 2500 });
+      else timeoutId = window.setTimeout(startWarmup, 1000);
+    }
+    return () => {
+      cancelled = true;
+      window.removeEventListener("waterwise:admin-cache-updated", refreshCacheTime);
       if (idleId !== undefined) window.cancelIdleCallback(idleId);
       if (timeoutId !== undefined) window.clearTimeout(timeoutId);
     };
@@ -678,6 +721,8 @@ export default function AppLayout({ children }) {
               </>
             ) : activeRole === "consumer" ? (
               " · Showing saved account data. Reconnect to update or change settings."
+            ) : ["admin", "super-admin"].includes(activeRole) ? (
+              ` · Read-only saved admin data${adminCacheTime ? ` from ${new Intl.DateTimeFormat("en-PH", { dateStyle: "medium", timeStyle: "short" }).format(new Date(adminCacheTime))}` : ""}. Reconnect to perform actions.`
             ) : (
               " · Changes will be submitted after you reconnect."
             )}
