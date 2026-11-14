@@ -145,6 +145,28 @@
   @apply border-red-600 bg-red-50 text-red-800 focus:border-red-600 focus:ring-red-600/10;
 }
 
+/* Picker-only date/time fields: keep the native picker accessible while
+   removing the misleading editable caret and segmented text selection. */
+.ww-picker-only {
+  caret-color: transparent;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ww-picker-only::selection,
+.ww-picker-only::-webkit-datetime-edit,
+.ww-picker-only::-webkit-datetime-edit-fields-wrapper,
+.ww-picker-only::-webkit-datetime-edit-text,
+.ww-picker-only::-webkit-datetime-edit-day-field,
+.ww-picker-only::-webkit-datetime-edit-month-field,
+.ww-picker-only::-webkit-datetime-edit-year-field,
+.ww-picker-only::-webkit-datetime-edit-hour-field,
+.ww-picker-only::-webkit-datetime-edit-minute-field,
+.ww-picker-only::-webkit-datetime-edit-ampm-field {
+  background: transparent;
+  user-select: none;
+}
+
 .ww-primary-button {
   @apply min-h-11 rounded-xl bg-water-600 font-bold text-white shadow-sm transition-colors duration-150 hover:bg-water-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-water-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60;
 }

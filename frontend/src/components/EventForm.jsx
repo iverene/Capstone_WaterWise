@@ -42,6 +42,18 @@ function blockManualPickerEntry(event) {
   event.preventDefault();
 }
 
+function openPickerWithoutTextSelection(event) {
+  const input = event.currentTarget;
+  if (typeof input.showPicker !== "function") return;
+  event.preventDefault();
+  input.focus({ preventScroll: true });
+  try {
+    input.showPicker();
+  } catch {
+    // Older browsers keep their normal native picker behavior.
+  }
+}
+
 function initialValues(initialEvent, defaultDate) {
   const tags = Array.isArray(initialEvent?.tags)
     ? initialEvent.tags.join(", ")
@@ -179,7 +191,7 @@ export default function EventForm({
             <CalendarDays aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 mt-1 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               {...accessibility("date")}
-              className={fieldClass("date", "pl-11 font-mono tabular-nums")}
+              className={fieldClass("date", "ww-picker-only pl-11 font-mono tabular-nums")}
               id="event-date"
               min={minimumDate || undefined}
               name="date"
@@ -187,6 +199,7 @@ export default function EventForm({
               onDrop={(event) => event.preventDefault()}
               onKeyDown={blockManualPickerEntry}
               onPaste={(event) => event.preventDefault()}
+              onPointerDown={openPickerWithoutTextSelection}
               type="date"
               value={event.date}
             />
@@ -200,7 +213,7 @@ export default function EventForm({
             <Clock3 aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 mt-1 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               {...accessibility("time")}
-              className={fieldClass("time", "pl-11 font-mono tabular-nums")}
+              className={fieldClass("time", "ww-picker-only pl-11 font-mono tabular-nums")}
               id="event-time"
               min={event.date === minimumDate ? minimumTime || undefined : undefined}
               name="time"
@@ -208,6 +221,7 @@ export default function EventForm({
               onDrop={(inputEvent) => inputEvent.preventDefault()}
               onKeyDown={blockManualPickerEntry}
               onPaste={(inputEvent) => inputEvent.preventDefault()}
+              onPointerDown={openPickerWithoutTextSelection}
               type="time"
               value={event.time}
             />

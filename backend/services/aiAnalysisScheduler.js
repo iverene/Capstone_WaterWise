@@ -1,6 +1,7 @@
 import { generateAllPredictionsService } from "./predictionServices.js";
 import { generateAllRecommendationsService } from "./recommendationServices.js";
 import { trackAiAnalysisRun } from "./aiStatusService.js";
+import { publishDataChange } from "./changeEventService.js";
 
 const MANILA_UTC_OFFSET_MS = 8 * 60 * 60 * 1000;
 const SCHEDULED_HOURS = [0, 12, 16];
@@ -39,6 +40,14 @@ export async function runScheduledAiAnalysis() {
   scheduledAnalysisInFlight = trackAiAnalysisRun(async () => {
     const predictionResults = await generateAllPredictionsService();
     const recommendationResults = await generateAllRecommendationsService();
+    // Scheduler writes bypass the HTTP mutation middleware, so publish one
+    // event after the complete batch. Open Analytics pages then clear their
+    // GET cache and apply the existing three-second debounced refresh.
+    publishDataChange({
+      actor: null,
+      method: "SYSTEM",
+      path: "/api/analytics",
+    });
     return {
       skipped: false,
       predictions: predictionResults,
