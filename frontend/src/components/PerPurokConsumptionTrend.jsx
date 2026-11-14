@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { AlertCircle, RefreshCw } from "lucide-react";
+import { AlertCircle } from "lucide-react";
 
 import {
   Area,
@@ -391,42 +391,6 @@ ${period === "Yearly" ? "bg-white text-water-700 shadow-sm" : "text-slate-500 ho
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={loadPerPurokTrend}
-            disabled={loading}
-            className="
-flex
-h-8
-w-8
-shrink-0
-items-center
-justify-center
-rounded-lg
-border
-border-slate-200
-text-slate-500
-hover:border-water-300
-hover:bg-water-50
-hover:text-water-700
-focus-visible:outline-none
-focus-visible:ring-2
-focus-visible:ring-water-600
-disabled:opacity-50
-"
-          >
-            <span className="sr-only">Refresh per-purok trends</span>
-            <RefreshCw
-              className={`
-
-h-4
-w-4
-
-${loading ? "animate-spin" : ""}
-
-`}
-            />
-          </button>
         </div>
       </div>
 

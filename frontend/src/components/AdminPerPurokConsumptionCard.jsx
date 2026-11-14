@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertCircle, RefreshCw } from "lucide-react";
+import { AlertCircle } from "lucide-react";
 import {
   Bar,
   BarChart,
@@ -102,16 +102,6 @@ export default function AdminPerPurokConsumptionCard() {
               </button>
             ))}
           </div>
-          <button
-            aria-label="Refresh purok forecasts"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:border-water-300 hover:bg-water-50 hover:text-water-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-water-600 disabled:opacity-50"
-            disabled={loading}
-            onClick={loadPredictions}
-            title="Refresh purok forecasts"
-            type="button"
-          >
-            <RefreshCw aria-hidden="true" className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-          </button>
         </div>
       </div>
 
