@@ -1,5 +1,6 @@
 import { apiRequest } from "./apiClient";
 import { getStoredAccount } from "./authToken";
+import { withConsumerOfflineFallback } from "./offlineConsumerData";
 import { toLocalMobileNumber } from "../utils/phoneNumber";
 
 const dateFormatter = new Intl.DateTimeFormat("en-GB", {
@@ -129,22 +130,24 @@ function normalizeConsumerAnnouncements(notifications) {
 }
 
 export async function fetchConsumerProfile(options) {
-  const account = await requireConsumerAccount();
-  const profilePayload = await apiRequest(`/consumers/${account.id}`, options);
-  const consumer = profilePayload.data;
+  return withConsumerOfflineFallback("profile", async () => {
+    const account = await requireConsumerAccount();
+    const profilePayload = await apiRequest(`/consumers/${account.id}`, options);
+    const consumer = profilePayload.data;
 
-  return {
-    accountId: consumer.id,
-    name: composeProfileName(consumer, consumer.username),
-    username: consumer.username,
-    purok: consumer.purok_no != null ? `Purok ${consumer.purok_no}` : null,
-    purokNo: consumer.purok_no ?? null,
-    email: consumer.email,
-    contactNumber: consumer.contact_number ? toLocalMobileNumber(consumer.contact_number) : null,
-    status: consumer.status,
-    onboardingCompleted: consumer.onboarding_completed === true,
-    accountCreatedDate: formatDate(String(consumer.created_at ?? "").slice(0, 10)),
-  };
+    return {
+      accountId: consumer.id,
+      name: composeProfileName(consumer, consumer.username),
+      username: consumer.username,
+      purok: consumer.purok_no != null ? `Purok ${consumer.purok_no}` : null,
+      purokNo: consumer.purok_no ?? null,
+      email: consumer.email,
+      contactNumber: consumer.contact_number ? toLocalMobileNumber(consumer.contact_number) : null,
+      status: consumer.status,
+      onboardingCompleted: consumer.onboarding_completed === true,
+      accountCreatedDate: formatDate(String(consumer.created_at ?? "").slice(0, 10)),
+    };
+  });
 }
 
 // Self-service profile update. Only contact number and purok are accepted by
@@ -186,6 +189,7 @@ export async function completeConsumerOnboarding(password) {
 }
 
 export async function fetchConsumerHome(options) {
+  return withConsumerOfflineFallback("home", async () => {
   const account = await requireConsumerAccount();
   const [profilePayload, billingPayload, consumptionPayload, notificationPayload] =
     await Promise.all([
@@ -239,18 +243,22 @@ export async function fetchConsumerHome(options) {
       recordedMonths: readings.length,
     },
   };
+  });
 }
 
 export async function fetchConsumerAnnouncements(options) {
-  const account = await requireConsumerAccount();
-  const payload = await apiRequest(
-    `/notifications?consumerId=${encodeURIComponent(account.id)}`,
-    options,
-  );
-  return normalizeConsumerAnnouncements(payload.data);
+  return withConsumerOfflineFallback("announcements", async () => {
+    const account = await requireConsumerAccount();
+    const payload = await apiRequest(
+      `/notifications?consumerId=${encodeURIComponent(account.id)}`,
+      options,
+    );
+    return normalizeConsumerAnnouncements(payload.data);
+  });
 }
 
 export async function fetchBillingLedger(options) {
+  return withConsumerOfflineFallback("billing-ledger", async () => {
   const account = await requireConsumerAccount();
   const [profilePayload, billingPayload, consumptionPayload, paymentPayload] = await Promise.all([
     apiRequest(`/consumers/${account.id}`, options),
@@ -369,20 +377,24 @@ export async function fetchBillingLedger(options) {
     officialReceipt: null,
     payments,
   };
+  });
 }
 
 export async function fetchCurrentBalance(options) {
-  const account = await requireConsumerAccount();
-  const payload = await apiRequest(`/billing/consumer/${account.id}`, options);
-  return (payload.data ?? [])
-    .filter((record) => isCurrentMonth(record.billing_date))
-    .reduce(
-    (total, record) => total + Number(record.remaining_balance ?? 0),
-    0,
-  );
+  return withConsumerOfflineFallback("current-balance", async () => {
+    const account = await requireConsumerAccount();
+    const payload = await apiRequest(`/billing/consumer/${account.id}`, options);
+    return (payload.data ?? [])
+      .filter((record) => isCurrentMonth(record.billing_date))
+      .reduce(
+      (total, record) => total + Number(record.remaining_balance ?? 0),
+      0,
+    );
+  });
 }
 
 export async function fetchNotifications(options) {
+  return withConsumerOfflineFallback("notifications", async () => {
   const account = await requireConsumerAccount();
   const payload = await apiRequest(
     `/notifications?consumerId=${encodeURIComponent(account.id)}`,
@@ -419,6 +431,7 @@ export async function fetchNotifications(options) {
       consumptionId: notification.consumption_id,
       paymentId: notification.payment_id,
     };
+  });
   });
 }
 

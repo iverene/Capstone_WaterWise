@@ -4,12 +4,14 @@ import {
   beginLogout,
   isLoggingOut,
   clearSession,
+  getPersistentConsumerUser,
   getPersistentMeterReaderUser,
   getStoredAccount,
   refreshMeterReaderPersistence,
   storeAccountIdentity,
   storeSession,
 } from "./authToken";
+import { hasValidConsumerOfflineSnapshot } from "./offlineConsumerData";
 import { disableCurrentPushNotifications } from "./pushNotifications";
 
 export { ACCOUNT_STORAGE_KEY };
@@ -383,6 +385,17 @@ export async function hasVerifiedSession() {
       if (getPersistentMeterReaderUser()?.id === stored.id) return true;
     }
   }
+  // Resident PWA offline: allow read-only access only when this device has a
+  // valid account-scoped snapshot from the last seven days. Mutating actions
+  // remain network-only and the backend re-verifies the session on reconnect.
+  if (stored?.role === "consumer") {
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      if (
+        getPersistentConsumerUser()?.id === stored.id &&
+        await hasValidConsumerOfflineSnapshot(stored.id)
+      ) return true;
+    }
+  }
   if (verifyInFlight) {
     try {
       return await verifyInFlight;
@@ -403,6 +416,12 @@ export async function hasVerifiedSession() {
       const status = error?.response?.status;
       if ((!error?.response || status >= 500) && stored?.role === "meter-reader") {
         if (getPersistentMeterReaderUser()?.id === stored.id) return true;
+      }
+      if ((!error?.response || status >= 500) && stored?.role === "consumer") {
+        if (
+          getPersistentConsumerUser()?.id === stored.id &&
+          await hasValidConsumerOfflineSnapshot(stored.id)
+        ) return true;
       }
       if (status === 401) {
         // A previously signed-in device can reach this path when its cookie is

@@ -1,5 +1,6 @@
 import { apiRequest } from "./apiClient";
 import { getStoredAccount } from "./authToken";
+import { withConsumerOfflineFallback } from "./offlineConsumerData";
 
 const monthFormatter = new Intl.DateTimeFormat("en-US", {
   month: "long",
@@ -29,16 +30,18 @@ function toUsageRecord(record) {
 }
 
 export async function fetchConsumptionHistory({ signal } = {}) {
-  const user = getStoredAccount();
-  if (!user || user.role !== "consumer") {
-    throw new Error("An authenticated consumer account is required.");
-  }
-  const payload = await apiRequest(`/consumption/consumer/${user.id}`, { signal });
-  const data = payload?.data;
+  return withConsumerOfflineFallback("consumption-history", async () => {
+    const user = getStoredAccount();
+    if (!user || user.role !== "consumer") {
+      throw new Error("An authenticated consumer account is required.");
+    }
+    const payload = await apiRequest(`/consumption/consumer/${user.id}`, { signal });
+    const data = payload?.data;
 
-  if (!Array.isArray(data)) {
-    throw new TypeError("The server returned an invalid consumption history response.");
-  }
+    if (!Array.isArray(data)) {
+      throw new TypeError("The server returned an invalid consumption history response.");
+    }
 
-  return data.map(toUsageRecord);
+    return data.map(toUsageRecord);
+  });
 }
