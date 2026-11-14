@@ -69,6 +69,18 @@ function blockManualPickerEntry(event) {
   event.preventDefault();
 }
 
+function openPickerWithoutTextSelection(event) {
+  const input = event.currentTarget;
+  if (typeof input.showPicker !== "function") return;
+  event.preventDefault();
+  input.focus({ preventScroll: true });
+  try {
+    input.showPicker();
+  } catch {
+    // Older browsers keep their normal native picker behavior.
+  }
+}
+
 const toTitleCaseFilename = (title) =>
   `${String(title ?? "")
     .replace(/[^a-z0-9]+/gi, "-")
@@ -276,7 +288,7 @@ export default function ReportGenerator({ onGenerated }) {
           <input
             aria-describedby={fieldErrors.startDate ? "report-start-error" : undefined}
             aria-invalid={Boolean(fieldErrors.startDate)}
-            className="ww-field mt-2 px-4 text-sm"
+            className="ww-field ww-picker-only mt-2 px-4 text-sm"
             disabled={rangeLoading || !activeRange?.hasData}
             id="report-start"
             max={form.endDate || activeRange?.maxDate || today}
@@ -286,6 +298,7 @@ export default function ReportGenerator({ onGenerated }) {
             onDrop={(event) => event.preventDefault()}
             onKeyDown={blockManualPickerEntry}
             onPaste={(event) => event.preventDefault()}
+            onPointerDown={openPickerWithoutTextSelection}
             type="date"
             value={form.startDate}
           />
@@ -296,7 +309,7 @@ export default function ReportGenerator({ onGenerated }) {
           <input
             aria-describedby={fieldErrors.endDate ? "report-end-error" : undefined}
             aria-invalid={Boolean(fieldErrors.endDate)}
-            className="ww-field mt-2 px-4 text-sm"
+            className="ww-field ww-picker-only mt-2 px-4 text-sm"
             disabled={rangeLoading || !activeRange?.hasData}
             id="report-end"
             max={activeRange?.maxDate || today}
@@ -306,6 +319,7 @@ export default function ReportGenerator({ onGenerated }) {
             onDrop={(event) => event.preventDefault()}
             onKeyDown={blockManualPickerEntry}
             onPaste={(event) => event.preventDefault()}
+            onPointerDown={openPickerWithoutTextSelection}
             type="date"
             value={form.endDate}
           />
