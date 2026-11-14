@@ -10,6 +10,7 @@ let started = false;
 async function doRefresh() {
   const account = getStoredAccount();
   if (!account || isLoggingOut()) return;
+  if (typeof navigator !== "undefined" && !navigator.onLine) return;
   if (inFlight) return inFlight;
   inFlight = (async () => {
     try {

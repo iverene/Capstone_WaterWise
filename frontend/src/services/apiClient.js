@@ -2,6 +2,10 @@ import axios from "axios";
 import { clearSession, getStoredAccount, isLoggingOut } from "./authToken";
 import { captureCacheContext, isCacheContextCurrent, isCacheContextFresh, clearApiCache, readCachedResponse, writeCachedResponse } from "./apiCache";
 import { getDeviceFingerprint } from "../utils/deviceFingerprint";
+import {
+  readAdminOfflineResponse,
+  writeAdminOfflineResponse,
+} from "./offlineAdminData";
 
 // Both Vercel and the Vite development server proxy this first-party path to
 // the backend. The deployment origin therefore never enters browser code.
@@ -56,12 +60,23 @@ apiClient.defaults.adapter = async (config) => {
   }
 
   const requestKey = getRequestKey(config);
-  if (["/auth/me", "/auth/admin/trusted-devices", "/admin/dashboard/ai-status"].includes(requestKey.split("?")[0])) {
+  if (["/auth/admin/trusted-devices", "/admin/dashboard/ai-status"].includes(requestKey.split("?")[0])) {
     return send();
   }
   const cacheContext = captureCacheContext();
   const account = getStoredAccount();
   const pendingKey = `${context.generation}:${cacheContext.cacheGeneration}:${account?.role ?? "anonymous"}:${account?.id ?? "anonymous"}:${requestKey}`;
+  const isAdminRequest = ["admin", "super-admin"].includes(account?.role);
+  if (isAdminRequest && typeof navigator !== "undefined" && !navigator.onLine) {
+    const offlineResponse = await readAdminOfflineResponse(requestKey);
+    if (offlineResponse) return { ...offlineResponse, config, request: null };
+    throw new axios.AxiosError(
+      "This admin section has not been downloaded for offline viewing.",
+      "ADMIN_OFFLINE_DATA_UNAVAILABLE",
+      config,
+    );
+  }
+
   const cached = readCachedResponse(requestKey, cacheContext);
   if (cached) return { ...cached, config, request: null };
 
@@ -70,13 +85,22 @@ apiClient.defaults.adapter = async (config) => {
     return { ...response, config };
   }
 
-  const request = send().then((response) => {
+  const request = send().then(async (response) => {
     if (!isCacheContextFresh(cacheContext)) {
       if ((config._cacheRetried ?? 0) >= 2) throw new axios.CanceledError("Data changed during refresh. Please try again.");
       return apiClient.defaults.adapter({ ...config, _cacheRetried: (config._cacheRetried ?? 0) + 1 });
     }
     writeCachedResponse(requestKey, response, cacheContext);
+    if (isAdminRequest) await writeAdminOfflineResponse(requestKey, response);
     return response;
+  }).catch(async (error) => {
+    const status = Number(error?.response?.status ?? 0);
+    const mayUseOffline = !error?.response || status >= 500;
+    if (isAdminRequest && mayUseOffline && error?.code !== "ERR_CANCELED") {
+      const offlineResponse = await readAdminOfflineResponse(requestKey);
+      if (offlineResponse) return { ...offlineResponse, config, request: null };
+    }
+    throw error;
   }).finally(() => pendingGets.delete(pendingKey));
   pendingGets.set(pendingKey, request);
   return request;
@@ -84,6 +108,25 @@ apiClient.defaults.adapter = async (config) => {
 
 apiClient.interceptors.request.use(async (config) => {
   config._sessionContext ??= captureCacheContext();
+  const method = String(config.method ?? "get").toLowerCase();
+  const account = getStoredAccount();
+  if (
+    ["admin", "super-admin"].includes(account?.role) &&
+    typeof navigator !== "undefined" &&
+    !navigator.onLine &&
+    !["get", "head"].includes(method)
+  ) {
+    try {
+      window.dispatchEvent(new Event("waterwise:admin-offline-action-blocked"));
+    } catch {
+      // The request still fails closed when browser events are unavailable.
+    }
+    throw new axios.AxiosError(
+      "Admin actions are unavailable offline. Reconnect before making changes.",
+      "ADMIN_OFFLINE_READ_ONLY",
+      config,
+    );
+  }
   // Cookie-only auth: HttpOnly waterwise_session is sent automatically via
   // withCredentials. Never attach a readable Bearer token. Fingerprint is
   // mandatory CSRF protection for cookie sessions (backend enforces it).
