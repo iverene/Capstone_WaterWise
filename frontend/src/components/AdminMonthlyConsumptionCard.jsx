@@ -52,6 +52,7 @@ export default function AdminMonthlyConsumptionCard({ compact = false }) {
       label="Next-Month Forecast"
       loading={loading}
       onRefresh={loadPrediction}
+      showRefreshButton={false}
       testId="monthly-consumption-card"
       unit={prediction === null ? "" : "m³"}
       value={prediction === null ? "No forecast yet" : Number(prediction).toLocaleString("en-PH", { maximumFractionDigits: 2 })}

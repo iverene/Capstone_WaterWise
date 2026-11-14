@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlertCircle, RefreshCw } from "lucide-react";
+import { AlertCircle } from "lucide-react";
 
 import {
   Area,
@@ -160,16 +160,6 @@ function YearlyConsumptionTrend() {
           Yearly Consumption Forecast
         </h2>
 
-        <button
-          type="button"
-          onClick={loadYearlyTrend}
-          disabled={loading}
-          aria-label="Refresh yearly trend"
-          title="Refresh yearly trend"
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:border-water-300 hover:bg-water-50 hover:text-water-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-water-600 disabled:opacity-50"
-        >
-          <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-        </button>
       </div>
 
       {loading && (
