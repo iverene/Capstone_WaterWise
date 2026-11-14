@@ -131,6 +131,8 @@ export default function ConsumerBillsPage() {
           canViewReceipt={(row) => row.status !== "Unpaid"}
           historyData={filteredBillings}
           onViewReceipt={openReceipt}
+          receiptLoading={loadingReceipt}
+          showReceiptColumn
           showConsumerDetails={false}
         />
       )}
