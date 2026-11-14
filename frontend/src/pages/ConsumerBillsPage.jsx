@@ -49,6 +49,7 @@ export default function ConsumerBillsPage() {
   const consumer = consumerBillings[0] ?? null;
 
   const openReceipt = async (bill) => {
+    if (loadingReceipt) return;
     if (bill.status === "Unpaid") return;
     setSelectedPayment(null);
     setLoadingReceipt(true);
@@ -129,7 +130,7 @@ export default function ConsumerBillsPage() {
         <BillingHistoryTable
           canViewReceipt={(row) => row.status !== "Unpaid"}
           historyData={filteredBillings}
-          onViewReceipt={loadingReceipt ? undefined : openReceipt}
+          onViewReceipt={openReceipt}
           showConsumerDetails={false}
         />
       )}
