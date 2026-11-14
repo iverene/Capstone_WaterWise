@@ -17,6 +17,7 @@ import { useLocation, useNavigate } from "react-router";
 import { getCurrentAccount, logout } from "../services/auth.service";
 import { enableConsumerPushSessionPersistence, getStoredAccount } from "../services/authToken";
 import { isCanceledRequest } from "../services/apiClient";
+import { warmConsumerOfflineAccess } from "../services/consumerOfflineWarmup";
 import {
   getPendingMeterIncidents,
   getPendingMeterReadings,
@@ -165,6 +166,31 @@ export default function AppLayout({ children }) {
   }, []);
 
   useEffect(() => {
+    if (activeRole !== "consumer" || !account?.id || !isOnline) return undefined;
+    let timeoutId;
+    let idleId;
+    const startWarmup = () => {
+      void warmConsumerOfflineAccess().catch(() => {
+        // Individual task failures are counted by the warm-up service. This
+        // catch only protects against an unexpected browser-storage failure.
+      });
+    };
+
+    // Let the visible route finish first. The resident can use Home while the
+    // remaining read-only sections are cached sequentially in the background.
+    if ("requestIdleCallback" in window) {
+      idleId = window.requestIdleCallback(startWarmup, { timeout: 2000 });
+    } else {
+      timeoutId = window.setTimeout(startWarmup, 800);
+    }
+
+    return () => {
+      if (idleId !== undefined) window.cancelIdleCallback(idleId);
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+    };
+  }, [account?.id, activeRole, isOnline]);
+
+  useEffect(() => {
     if (activeRole !== "meter-reader") return;
     const fetchPending = async () => {
       try {
@@ -309,6 +335,10 @@ export default function AppLayout({ children }) {
   }, [accountId, toast]);
 
   const handleEnablePush = useCallback(async () => {
+    if (!navigator.onLine) {
+      toast.info("Available when online", "Reconnect before changing push-notification settings.");
+      return;
+    }
     if (isEnablingPushRef.current) return;
     isEnablingPushRef.current = true;
     const setPushLoading = (loading) => {
@@ -469,6 +499,10 @@ export default function AppLayout({ children }) {
   };
 
   const handleMarkNotificationAsRead = async (notificationId) => {
+    if (!navigator.onLine) {
+      toast.info("Read-only offline mode", "Reconnect before updating notifications.");
+      return;
+    }
     try {
       await markNotificationRead(notificationId);
       setNotifications((currentNotifications) =>
@@ -483,6 +517,10 @@ export default function AppLayout({ children }) {
   };
 
   const handleMarkAllNotificationsAsRead = async () => {
+    if (!navigator.onLine) {
+      toast.info("Read-only offline mode", "Reconnect before updating notifications.");
+      return;
+    }
     try {
       await markAllNotificationsRead();
       setNotifications((currentNotifications) =>
@@ -495,6 +533,10 @@ export default function AppLayout({ children }) {
   };
 
   const handleDeleteNotification = (notificationId) => {
+    if (!navigator.onLine) {
+      toast.info("Read-only offline mode", "Reconnect before deleting notifications.");
+      return;
+    }
     const notification = notifications.find((item) => item.id === notificationId);
     if (!notification?.isRead) {
       toast.info("Mark as read first", "Unread notifications cannot be deleted.");
@@ -634,6 +676,8 @@ export default function AppLayout({ children }) {
                   {` · ${pendingOffline.readings} reading${pendingOffline.readings === 1 ? "" : "s"} and ${pendingOffline.incidents} meter incident${pendingOffline.incidents === 1 ? "" : "s"} safely stored on this device. Changes will be submitted after you reconnect.`}
                 </span>
               </>
+            ) : activeRole === "consumer" ? (
+              " · Showing saved account data. Reconnect to update or change settings."
             ) : (
               " · Changes will be submitted after you reconnect."
             )}
