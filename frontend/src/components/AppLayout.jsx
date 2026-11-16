@@ -15,7 +15,7 @@ import {
 } from "react-icons/fi";
 import { useLocation, useNavigate } from "react-router";
 import { getCurrentAccount, logout } from "../services/auth.service";
-import { enableConsumerPushSessionPersistence, getStoredAccount } from "../services/authToken";
+import { getStoredAccount } from "../services/authToken";
 import { isCanceledRequest } from "../services/apiClient";
 import { warmConsumerOfflineAccess } from "../services/consumerOfflineWarmup";
 import { warmAdminOfflineAccess } from "../services/adminOfflineWarmup";
@@ -47,6 +47,7 @@ import {
   getCurrentPushSubscription,
   getPushConfiguration,
   pushSupported,
+  syncCurrentPushSubscription,
 } from "../services/pushNotifications";
 
 const PUSH_PROMPT_SESSION_PREFIX = "waterwise:push-prompt-dismissed:";
@@ -430,19 +431,21 @@ export default function AppLayout({ children }) {
       activeRole !== "consumer" ||
       !accountId ||
       !pushSupported() ||
-      Notification.permission === "denied" ||
-      window.sessionStorage.getItem(`${PUSH_PROMPT_SESSION_PREFIX}${accountId}`)
+      Notification.permission === "denied"
     ) return undefined;
 
     const controller = new AbortController();
+    const promptDismissed = window.sessionStorage.getItem(
+      `${PUSH_PROMPT_SESSION_PREFIX}${accountId}`,
+    );
     Promise.all([
       getCurrentPushSubscription(),
       getPushConfiguration({ signal: controller.signal }),
-    ]).then(([subscription, configuration]) => {
+    ]).then(async ([subscription, configuration]) => {
       if (controller.signal.aborted) return;
-      if (subscription) {
-        enableConsumerPushSessionPersistence();
-      } else if (configuration.enabled) {
+      if (subscription && configuration.enabled) {
+        await syncCurrentPushSubscription(subscription, { signal: controller.signal });
+      } else if (configuration.enabled && !promptDismissed) {
         showPushToast();
       }
     }).catch((error) => {

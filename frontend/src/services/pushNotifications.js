@@ -24,6 +24,43 @@ export async function getPushConfiguration(options) {
   return apiRequest("/notifications/push/config", options);
 }
 
+async function registerPushSubscription(subscription, options = {}) {
+  await apiRequest("/notifications/push/subscriptions", {
+    ...options,
+    method: "POST",
+    body: { subscription: subscription.toJSON() },
+  });
+  enableConsumerPushSessionPersistence();
+  return subscription;
+}
+
+export async function syncCurrentPushSubscription(subscription = null, options = {}) {
+  if (!pushSupported() || Notification.permission !== "granted") return null;
+  const currentSubscription = subscription ?? await getCurrentPushSubscription();
+  if (!currentSubscription) return null;
+  return registerPushSubscription(currentSubscription, options);
+}
+
+async function removeCurrentPushMapping(subscription) {
+  if (!subscription) return;
+  await apiRequest("/notifications/push/subscriptions/current", {
+    method: "DELETE",
+    body: { endpoint: subscription.endpoint },
+  });
+}
+
+async function closeDeliveredPushNotifications() {
+  if (!("serviceWorker" in navigator)) return;
+  try {
+    const registration = await navigator.serviceWorker.ready;
+    if (typeof registration.getNotifications !== "function") return;
+    const notifications = await registration.getNotifications();
+    notifications.forEach((notification) => notification.close());
+  } catch {
+    // Notification-tray cleanup must never block logout or account switching.
+  }
+}
+
 export async function enablePushNotifications() {
   if (!pushSupported()) throw new Error("Push notifications are not supported by this browser.");
   const config = await getPushConfiguration();
@@ -44,27 +81,32 @@ export async function enablePushNotifications() {
       applicationServerKey: base64UrlToUint8Array(config.publicKey),
     });
   }
-  await apiRequest("/notifications/push/subscriptions", {
-    method: "POST",
-    body: { subscription: subscription.toJSON() },
-  });
-  enableConsumerPushSessionPersistence();
+  return registerPushSubscription(subscription);
+}
+
+export async function unlinkCurrentPushNotifications() {
+  const subscription = await getCurrentPushSubscription();
+  try {
+    await removeCurrentPushMapping(subscription);
+  } finally {
+    await closeDeliveredPushNotifications();
+    disableConsumerPushSessionPersistence();
+  }
   return subscription;
 }
 
 export async function disableCurrentPushNotifications() {
   const subscription = await getCurrentPushSubscription();
   if (!subscription) {
+    await closeDeliveredPushNotifications();
     disableConsumerPushSessionPersistence();
     return;
   }
   try {
-    await apiRequest("/notifications/push/subscriptions/current", {
-      method: "DELETE",
-      body: { endpoint: subscription.endpoint },
-    });
+    await removeCurrentPushMapping(subscription);
   } finally {
     await subscription.unsubscribe();
+    await closeDeliveredPushNotifications();
     disableConsumerPushSessionPersistence();
   }
 }
