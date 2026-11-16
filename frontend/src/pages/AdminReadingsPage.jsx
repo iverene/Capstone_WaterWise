@@ -32,6 +32,7 @@ export default function AdminReadingsPage() {
   const [query, setQuery] = useState("");
   const [purok, setPurok] = useState("all");
   const [month, setMonth] = useState("");
+  const [readingStatus, setReadingStatus] = useState("all");
   const [consumers, setConsumers] = useState([]);
   const [allReadings, setAllReadings] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -133,6 +134,10 @@ export default function AdminReadingsPage() {
         ? null
         : resident.readings.find((item) => String(item.readingDate ?? "").startsWith(activeMonth)) ?? null,
     }))
+    .filter((resident) =>
+      readingStatus === "all" ||
+      (readingStatus === "recorded" ? Boolean(resident.reading) : !resident.reading),
+    )
     .sort((first, second) =>
       String(first.purok ?? "").localeCompare(String(second.purok ?? "")) ||
       String(first.consumerName ?? "").localeCompare(String(second.consumerName ?? "")),
@@ -160,8 +165,9 @@ export default function AdminReadingsPage() {
         role="search"
       >
         <Search ariaLabel="Search consumption readings by consumer name" className="flex-1" onValueChange={setQuery} placeholder="Search consumer name" value={query} />
-        <Filter ariaLabel="Filter by purok" className="w-full sm:w-48" onValueChange={setPurok} options={[{ label: "All puroks", value: "all" }, ...[1, 2, 3, 4, 5].map((number) => ({ label: `Purok ${number}`, value: `Purok ${number}` }))]} value={purok} />
+        <Filter ariaLabel="Filter by purok" className="w-full sm:w-48" onValueChange={setPurok} options={[{ label: "All puroks", value: "all" }, ...[1, 2, 3, 4, 5, 6].map((number) => ({ label: `Purok ${number}`, value: `Purok ${number}` }))]} value={purok} />
         <Filter ariaLabel="Filter by reading month" className="w-full sm:w-48" onValueChange={setMonth} options={monthOptions.map((option) => ({ label: formatMonthLabel(option), value: option }))} value={activeMonth} />
+        <Filter ariaLabel="Filter by reading status" className="w-full sm:w-48" onValueChange={setReadingStatus} options={[{ label: "All statuses", value: "all" }, { label: "No reading yet", value: "pending" }, { label: "Recorded", value: "recorded" }]} value={readingStatus} />
       </div>
 
       {error && <div className="flex items-center justify-between gap-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700" role="alert"><span>{error}</span><button className="font-bold underline" onClick={loadReadings} type="button">Try again</button></div>}
@@ -179,7 +185,7 @@ export default function AdminReadingsPage() {
             { key: "action", label: "Action", className: "text-right" },
           ]}
           data={displayedRows}
-          emptyDescription="No residents match the current search or purok filter."
+          emptyDescription="No residents match the current search, purok, month, or reading-status filter."
           emptyTitle="No residents found"
           getRowKey={(row) => row.id}
           renderRow={(row) => (
