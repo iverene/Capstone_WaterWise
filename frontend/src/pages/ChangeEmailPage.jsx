@@ -138,9 +138,9 @@ export default function ChangeEmailPage() {
           <section aria-labelledby="email-otp-verify-heading">
             <h2 className="text-base font-extrabold text-navy-900" id="email-otp-verify-heading">Enter verification code</h2>
             <form className="mt-4 space-y-3 sm:space-y-4" onSubmit={verifyOtp}>
-              <p className="text-xs leading-5 text-slate-600 sm:text-sm">Enter the code sent to <strong>{maskedEmail}</strong>. It expires in 5 minutes.</p>
+              <p className="text-sm leading-6 text-slate-600 sm:text-sm">Enter the code sent to <strong>{maskedEmail}</strong>. It expires in 5 minutes.</p>
               <div>
-                <label className="text-xs font-semibold text-slate-900 sm:text-sm" htmlFor="email-change-otp">Verification code</label>
+                <label className="text-sm font-semibold text-slate-900 sm:text-sm" htmlFor="email-change-otp">Verification code</label>
                 <div className="mt-2 sm:mt-3"><OtpInput compact disabled={isSubmitting} id="email-change-otp" invalid={Boolean(error)} onChange={(nextOtp) => { setOtp(nextOtp); setError(""); setOtpSuccess(false); }} onAutoVerify={(otpValue) => { if (/^\d{6}$/.test(otpValue)) { setIsSubmitting(true); setError(""); verifyConsumerEmailChangeOtp(challengeToken, otpValue).then(result => { setOtpSuccess(true); setTimeout(() => { setEmailChangeToken(result.emailChangeToken); setMessage("Current email verified. Enter your new email address."); window.sessionStorage.removeItem(EMAIL_OTP_SESSION_KEY); }, 600); }).catch(e => { setError(e.message); setOtp(""); }).finally(() => setIsSubmitting(false)); } }} success={otpSuccess} value={otp} /></div>
               </div>
               {message && !error && <p className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-800 sm:text-sm">{message}</p>}

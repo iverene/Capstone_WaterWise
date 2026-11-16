@@ -25,9 +25,9 @@ export default function ConsumerSelectionList({ consumers = [], emptyDescription
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[15px] font-extrabold text-slate-900 sm:text-base">{consumer.consumerName}</span>
                 <span className="mt-1 flex min-w-0 items-center gap-1.5 truncate text-sm font-semibold text-slate-600">
-                  <span className="shrink-0 text-[10px] sm:text-xs">{consumer.consumerNo}</span>
+                  <span className="shrink-0 text-xs">{consumer.consumerNo}</span>
                   <span aria-hidden="true" className="text-slate-300">·</span>
-                  <span className="truncate text-[10px] sm:text-xs">{consumer.purok}</span>
+                  <span className="truncate text-xs">{consumer.purok}</span>
                 </span>
                 <span className="mt-1.5 flex flex-wrap items-center gap-2 text-[10px] font-semibold sm:text-xs">
                   {consumer.hasPendingReading ? (
