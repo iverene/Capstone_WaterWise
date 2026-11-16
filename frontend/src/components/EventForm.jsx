@@ -46,7 +46,6 @@ function openPickerWithoutTextSelection(event) {
   const input = event.currentTarget;
   if (typeof input.showPicker !== "function") return;
   event.preventDefault();
-  input.focus({ preventScroll: true });
   try {
     input.showPicker();
   } catch {
