@@ -17,7 +17,7 @@ const trendIcons = {
 
 const monthNames = "Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?";
 const descriptionHighlightPattern = new RegExp(
-  `((?:${monthNames})\\s+\\d{1,2}(?:,?\\s+\\d{4})?|\\d{1,2}\\s+(?:${monthNames})(?:\\s+\\d{4})?|\\d{4}-\\d{2}-\\d{2}|(?:[+-]?₱\\s*)?(?:\\d{1,2}:\\d{2}\\s?(?:AM|PM)?|[+-]?\\d[\\d,]*(?:\\.\\d+)?)(?:\\s?(?:%|m³|m3|liters?|L))?|\\b(?:increase(?:d|s)?|increasing|higher|grew|growth|gained|decrease(?:d|s)?|decreasing|lower|declined?|dropped?)\\b)`,
+  `((?:${monthNames})\\s+\\d{4}|(?:${monthNames})\\s+\\d{1,2}(?:,?\\s+\\d{4})?|\\d{1,2}\\s+(?:${monthNames})(?:\\s+\\d{4})?|\\d{4}-\\d{2}-\\d{2}|(?:[+-]?₱\\s*)?(?:\\d{1,2}:\\d{2}\\s?(?:AM|PM)?|[+-]?\\d[\\d,]*(?:\\.\\d+)?)(?:\\s?(?:%|m³|m3|liters?|L))?|\\b(?:increase(?:d|s)?|increasing|higher|grew|growth|gained|decrease(?:d|s)?|decreasing|lower|declined?|dropped?)\\b)`,
   "gi",
 );
 const positiveTrendPattern = /\b(increase(?:d|s)?|increasing|higher|more|above|grew|growth|gained|up)\b/i;
