@@ -15,6 +15,7 @@ import {
   disableCurrentPushNotifications,
   enablePushNotifications,
   getCurrentPushSubscription,
+  PUSH_SUBSCRIPTION_CHANGED_EVENT,
   pushSupported,
 } from "../services/pushNotifications";
 
@@ -32,6 +33,17 @@ function PushNotificationSetting({ isOnline }) {
 
   useEffect(() => {
     queueMicrotask(() => loadCurrentSubscription().catch(() => {}));
+  }, [loadCurrentSubscription]);
+
+  useEffect(() => {
+    const handlePushSubscriptionChange = () => {
+      void loadCurrentSubscription().catch(() => {});
+    };
+    window.addEventListener(PUSH_SUBSCRIPTION_CHANGED_EVENT, handlePushSubscriptionChange);
+    return () => window.removeEventListener(
+      PUSH_SUBSCRIPTION_CHANGED_EVENT,
+      handlePushSubscriptionChange,
+    );
   }, [loadCurrentSubscription]);
 
   const showToast = (message) => {

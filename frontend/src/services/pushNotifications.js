@@ -7,6 +7,14 @@ import {
 export const pushSupported = () =>
   "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 
+export const PUSH_SUBSCRIPTION_CHANGED_EVENT = "waterwise:push-subscription-changed";
+
+const announcePushSubscriptionChange = (enabled) => {
+  window.dispatchEvent(new CustomEvent(PUSH_SUBSCRIPTION_CHANGED_EVENT, {
+    detail: { enabled: Boolean(enabled) },
+  }));
+};
+
 const base64UrlToUint8Array = (value) => {
   const padding = "=".repeat((4 - (value.length % 4)) % 4);
   const base64 = (value + padding).replace(/-/g, "+").replace(/_/g, "/");
@@ -31,6 +39,7 @@ async function registerPushSubscription(subscription, options = {}) {
     body: { subscription: subscription.toJSON() },
   });
   enableConsumerPushSessionPersistence();
+  announcePushSubscriptionChange(true);
   return subscription;
 }
 
@@ -100,6 +109,7 @@ export async function disableCurrentPushNotifications() {
   if (!subscription) {
     await closeDeliveredPushNotifications();
     disableConsumerPushSessionPersistence();
+    announcePushSubscriptionChange(false);
     return;
   }
   try {
@@ -108,6 +118,7 @@ export async function disableCurrentPushNotifications() {
     await subscription.unsubscribe();
     await closeDeliveredPushNotifications();
     disableConsumerPushSessionPersistence();
+    announcePushSubscriptionChange(false);
   }
 }
 

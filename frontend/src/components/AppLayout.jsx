@@ -46,6 +46,7 @@ import {
   enablePushNotifications,
   getCurrentPushSubscription,
   getPushConfiguration,
+  PUSH_SUBSCRIPTION_CHANGED_EVENT,
   pushSupported,
   syncCurrentPushSubscription,
 } from "../services/pushNotifications";
@@ -425,6 +426,16 @@ export default function AppLayout({ children }) {
     });
     pushToastIdRef.current = id;
   }, [dismissPushPrompt, handleEnablePush, toast]);
+
+  useEffect(() => {
+    if (activeRole !== "consumer") return undefined;
+    const handlePushSubscriptionChange = () => dismissPushPrompt();
+    window.addEventListener(PUSH_SUBSCRIPTION_CHANGED_EVENT, handlePushSubscriptionChange);
+    return () => window.removeEventListener(
+      PUSH_SUBSCRIPTION_CHANGED_EVENT,
+      handlePushSubscriptionChange,
+    );
+  }, [activeRole, dismissPushPrompt]);
 
   useEffect(() => {
     if (
