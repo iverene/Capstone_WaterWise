@@ -195,6 +195,10 @@ function ResidentIncidentList({ consumers, meterChangedConsumerIds, onSelect }) 
   );
 }
 
+const activeConsumersOnly = (records = []) => records.filter(
+  (consumer) => String(consumer?.status ?? "").toLowerCase() === "active",
+);
+
 export default function ReportMeterIncidentPage() {
   const toast = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -293,7 +297,7 @@ export default function ReportMeterIncidentPage() {
       const pendingByConsumer = new Map(
         pendingOffline.map((incident) => [String(incident.consumerId), incident]),
       );
-      setConsumers(cached.contexts.map((consumer) => {
+      setConsumers(activeConsumersOnly(cached.contexts).map((consumer) => {
         const pending = pendingByConsumer.get(String(consumer.id));
         return pending
           ? { ...consumer, hasPendingIncident: true, openIncident: pending }
@@ -330,15 +334,16 @@ export default function ReportMeterIncidentPage() {
         loadIncidents("authorized"),
       ]);
       if (!isActive()) return;
+      const activeRecordingContexts = activeConsumersOnly(recordingContexts);
       const contextByConsumerId = new Map(
-        recordingContexts.map((record) => [String(record.id), record]),
+        activeRecordingContexts.map((record) => [String(record.id), record]),
       );
-      const cachedDirectory = directory.map((consumer) => ({
+      const cachedDirectory = activeConsumersOnly(directory).map((consumer) => ({
         ...consumer,
         ...(contextByConsumerId.get(String(consumer.id)) ?? {}),
       }));
-      if (recordingContexts.length) {
-        await cacheIncidentContexts(recordingContexts);
+      if (activeRecordingContexts.length) {
+        await cacheIncidentContexts(activeRecordingContexts);
       }
       const pendingOffline = await getPendingMeterIncidents();
       const pendingByConsumer = new Map(
