@@ -119,12 +119,12 @@ export default function ChangeEmailPage() {
   return (
     <div className="space-y-4 sm:space-y-5">
       <AccountBackButton fallbackPath={backPath} label="Back to profile" />
-      <PageHeader title="Change Email Address" />
+      <PageHeader mobileCompact title="Change Email Address" />
 
       <div className="mx-auto w-full max-w-md">
         {!challengeToken && (
           <section aria-labelledby="email-otp-heading">
-            <h2 className="text-xl text-center font-extrabold text-navy-900" id="email-otp-heading">Verify your current email</h2>
+            <h2 className="text-center text-lg font-extrabold text-navy-900 sm:text-xl" id="email-otp-heading">Verify your current email</h2>
             <div className="mt-4 text-center">
               <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-water-50 text-water-700"><Mail className="h-5 w-5" /></span>
               <p className="mt-3 text-sm leading-6 text-slate-600">We&apos;ll send a 6-digit verification code to your current registered email address.</p>
