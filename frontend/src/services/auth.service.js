@@ -13,7 +13,7 @@ import {
 } from "./authToken";
 import { hasValidConsumerOfflineSnapshot } from "./offlineConsumerData";
 import { hasValidAdminOfflineSnapshot } from "./offlineAdminData";
-import { disableCurrentPushNotifications } from "./pushNotifications";
+import { unlinkCurrentPushNotifications } from "./pushNotifications";
 
 export { ACCOUNT_STORAGE_KEY };
 
@@ -463,7 +463,7 @@ export async function logout() {
     try {
       if (account?.role === "consumer") {
         // Subscription removal needs the cookie that /auth/logout clears.
-        await disableCurrentPushNotifications();
+        await unlinkCurrentPushNotifications();
       }
     } finally {
       // Always attempt server logout, even if push cleanup fails.
