@@ -26,6 +26,20 @@ mock.module("@getbrevo/brevo", {
   },
 });
 
+// Email-domain checks use DNS; never touch the real network. Any domain except
+// *.invalid resolves to an MX record.
+const dnsMissing = Object.assign(new Error("ENOTFOUND"), { code: "ENOTFOUND" });
+mock.module("node:dns/promises", {
+  exports: {
+    resolveMx: async (domain) => {
+      if (domain.endsWith(".invalid")) throw dnsMissing;
+      return [{ exchange: `mx.${domain}`, priority: 10 }];
+    },
+    resolve4: async () => { throw dnsMissing; },
+    resolve6: async () => { throw dnsMissing; },
+  },
+});
+
 const { default: app } = await import("../../app.js");
 const { _resetRateLimitMemory } = await import("../../middleware/rateLimit.js");
 const { clearInMemorySessionActivity } = await import("../../services/sessionActivityService.js");
