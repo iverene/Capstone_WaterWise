@@ -7,7 +7,7 @@ const calls = { write: [], del: [], prefix: [] };
 let failReads = false;
 
 mock.module(backendUrl("config/redis.js"), {
-  namedExports: {
+  exports: {
     redis: {},
     readCache: async (key) => (failReads ? null : store.has(key) ? store.get(key) : null),
     writeCache: async (key, value, ttl) => {

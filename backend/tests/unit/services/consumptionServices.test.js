@@ -5,7 +5,7 @@ import { backendUrl } from "../../helpers/mockSupabase.js";
 const state = { ranking: [], prediction: [], created: [] };
 
 mock.module(backendUrl("models/consumptionModels.js"), {
-  namedExports: {
+  exports: {
     createConsumptionReading: async (reading) => {
       state.created.push(reading);
       return { id: 1, ...reading };

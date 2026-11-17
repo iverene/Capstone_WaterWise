@@ -5,7 +5,7 @@ import { backendUrl } from "../../helpers/mockSupabase.js";
 let pruneImpl = async () => 3;
 const pruneCalls = [];
 mock.module(backendUrl("models/deviceFingerprintModels.js"), {
-  namedExports: {
+  exports: {
     deleteExpiredDeviceFingerprints: (...args) => {
       pruneCalls.push(args);
       return pruneImpl();

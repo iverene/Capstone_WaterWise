@@ -7,11 +7,13 @@ const sent = [];
 let sendImpl = async () => ({ statusCode: 201 });
 const vapid = [];
 mock.module("web-push", {
-  defaultExport: {
+  exports: {
+    default: {
     setVapidDetails: (...args) => vapid.push(args),
     sendNotification: (...args) => {
       sent.push(args);
       return sendImpl(...args);
+    },
     },
   },
 });

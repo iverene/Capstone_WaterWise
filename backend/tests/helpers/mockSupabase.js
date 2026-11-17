@@ -10,8 +10,7 @@ export const backendUrl = (relativePath) =>
 export function mockSupabase() {
   const db = createFakeSupabase();
   mock.module(backendUrl("config/supabase.js"), {
-    namedExports: { supabase: db.client },
-    defaultExport: db.client,
+    exports: { supabase: db.client, default: db.client },
   });
   return db;
 }

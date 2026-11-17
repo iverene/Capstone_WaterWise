@@ -6,7 +6,7 @@ const dns = { mx: [], a: [], aaaa: [] };
 const seen = [];
 
 mock.module("node:dns/promises", {
-  namedExports: {
+  exports: {
     resolveMx: async (domain) => {
       seen.push(domain);
       if (dns.mx instanceof Error) throw dns.mx;

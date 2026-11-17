@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 const sentEmails = [];
 mock.module("@getbrevo/brevo", {
-  namedExports: {
+  exports: {
     BrevoClient: class {
       constructor({ apiKey }) {
         this.apiKey = apiKey;
