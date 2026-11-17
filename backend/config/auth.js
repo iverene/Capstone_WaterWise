@@ -200,7 +200,23 @@ export function getOtpMaxAttempts() {
 }
 
 export function getOtpResendCooldownSeconds() {
-  return readPositiveInt("OTP_RESEND_COOLDOWN_SECONDS", 300, 30, 3600);
+  const legacyFallback = readPositiveInt("OTP_RESEND_COOLDOWN_SECONDS", 300, 30, 3600);
+  const raw = (process.env.OTP_RESEND_COOLDOWN ?? "").trim();
+  if (!raw) return legacyFallback;
+
+  const parsedMs = parseJwtDurationToMs(raw, Number.NaN);
+  const parsedSeconds = parsedMs / 1000;
+  if (!Number.isInteger(parsedSeconds) || parsedSeconds < 30 || parsedSeconds > 3600) {
+    if (!warnedInvalidDurations.has("OTP_RESEND_COOLDOWN")) {
+      warnedInvalidDurations.add("OTP_RESEND_COOLDOWN");
+      console.warn(
+        `Invalid OTP_RESEND_COOLDOWN value "${raw}"; using fallback "${legacyFallback}s". ` +
+          "Use a whole-second duration between 30s and 1h (e.g. 3m).",
+      );
+    }
+    return legacyFallback;
+  }
+  return parsedSeconds;
 }
 
 export function getLoginMaxAttempts() {

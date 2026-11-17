@@ -108,17 +108,11 @@ export default function RateLimitToast() {
       if (metaRef.current.isAuth) dismissNow();
     };
 
-    const handleLoginAccountSwitched = () => {
-      if (metaRef.current.isAccountLockout) dismissNow();
-    };
-
     window.addEventListener("waterwise:rate-limited", handler);
     window.addEventListener("waterwise:authentication-succeeded", handleAuthenticationSucceeded);
-    window.addEventListener("waterwise:login-account-switched", handleLoginAccountSwitched);
     return () => {
       window.removeEventListener("waterwise:rate-limited", handler);
       window.removeEventListener("waterwise:authentication-succeeded", handleAuthenticationSucceeded);
-      window.removeEventListener("waterwise:login-account-switched", handleLoginAccountSwitched);
       if (intervalRef.current) window.clearInterval(intervalRef.current);
       intervalRef.current = null;
       if (toastIdRef.current) toast.dismiss(toastIdRef.current);

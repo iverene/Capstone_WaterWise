@@ -2525,7 +2525,9 @@ ALTER TABLE public.auth_request_limits ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.auth_request_limits FROM PUBLIC,anon,authenticated;
 GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.auth_request_limits TO service_role;
 
--- Fixed-window request accounting happens BEFORE dispatch, including in-flight requests.
+-- Request capacity is reserved BEFORE dispatch, including in-flight requests.
+-- The first p_max requests are allowed. The next request starts a fresh
+-- p_window_ms cooldown; retries made while blocked do not extend that cooldown.
 CREATE OR REPLACE FUNCTION public.reserve_auth_request(p_key TEXT,p_max INTEGER,p_window_ms INTEGER)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path=public AS $$
 DECLARE bucket public.auth_request_limits%ROWTYPE;
@@ -2535,13 +2537,21 @@ BEGIN
  INSERT INTO public.auth_request_limits(key,reset_at) VALUES(p_key,clock_timestamp()) ON CONFLICT DO NOTHING;
  SELECT * INTO bucket FROM public.auth_request_limits WHERE key=p_key FOR UPDATE;
  IF bucket.reset_at<=clock_timestamp() THEN
-   bucket.request_count:=0; bucket.reset_at:=clock_timestamp()+p_window_ms*interval '1 millisecond';
+   bucket.request_count:=0;
  END IF;
- IF bucket.request_count>=p_max THEN
+ IF bucket.request_count>p_max THEN
    RETURN jsonb_build_object('allowed',false,'count',bucket.request_count,'retry_after_seconds',GREATEST(1,CEIL(EXTRACT(EPOCH FROM bucket.reset_at-clock_timestamp()))));
  END IF;
- UPDATE public.auth_request_limits SET request_count=bucket.request_count+1,reset_at=bucket.reset_at WHERE key=p_key;
- RETURN jsonb_build_object('allowed',true,'count',bucket.request_count+1,'retry_after_seconds',GREATEST(1,CEIL(EXTRACT(EPOCH FROM bucket.reset_at-clock_timestamp()))));
+ IF bucket.request_count=p_max THEN
+   bucket.request_count:=p_max+1;
+   bucket.reset_at:=clock_timestamp()+p_window_ms*interval '1 millisecond';
+   UPDATE public.auth_request_limits SET request_count=bucket.request_count,reset_at=bucket.reset_at WHERE key=p_key;
+   RETURN jsonb_build_object('allowed',false,'count',bucket.request_count,'retry_after_seconds',GREATEST(1,CEIL(EXTRACT(EPOCH FROM bucket.reset_at-clock_timestamp()))));
+ END IF;
+ bucket.request_count:=bucket.request_count+1;
+ bucket.reset_at:=clock_timestamp()+p_window_ms*interval '1 millisecond';
+ UPDATE public.auth_request_limits SET request_count=bucket.request_count,reset_at=bucket.reset_at WHERE key=p_key;
+ RETURN jsonb_build_object('allowed',true,'count',bucket.request_count,'retry_after_seconds',GREATEST(1,CEIL(EXTRACT(EPOCH FROM bucket.reset_at-clock_timestamp()))));
 END;
 $$;
 

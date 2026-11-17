@@ -81,7 +81,7 @@ INACTIVITY_TIMEOUT_MS=15m
 DISABLE_ADMIN_LOGIN_OTP=false
 OTP_EXPIRY=5m
 OTP_MAX_ATTEMPTS=5
-OTP_RESEND_COOLDOWN_SECONDS=300
+OTP_RESEND_COOLDOWN=3m
 LOGIN_MAX_ATTEMPTS=5
 LOGIN_LOCKOUT_MINUTES=3
 TRUSTED_DEVICE_DAYS_ADMIN=15
@@ -191,6 +191,7 @@ Login enrolls a SHA-256 fingerprint hash in `user_device_sessions`. Every authen
 - Failed-attempt and lockout updates complete atomically through Postgres functions.
 - Default lockout is after five incorrect attempts for three minutes.
 - `auth_request_limits` reserves authentication-request capacity atomically before controller execution, so concurrent requests and multiple backend instances share the same limit.
+- The configured number of authentication requests is allowed first. The next request starts the full configured cooldown, and blocked retries do not extend it. Apply `db/auth_rate_limit_cooldown_migration.sql` when upgrading an existing database.
 - Database failure causes security checks to fail closed with `503`; there is no weaker in-memory fallback.
 
 ### Admin step-up security

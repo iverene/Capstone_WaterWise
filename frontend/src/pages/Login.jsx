@@ -25,6 +25,19 @@ const accountDestinations = {
   consumer: "/consumer/home",
 };
 
+const LOGIN_COOLDOWN_KEY = "waterwise:login-cooldown-until";
+const INVALID_CREDENTIALS_MESSAGE = "Invalid email/username or password.";
+
+const readLoginCooldownUntil = () => {
+  if (typeof window === "undefined") return 0;
+  try {
+    const value = Number(window.localStorage.getItem(LOGIN_COOLDOWN_KEY));
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  } catch {
+    return 0;
+  }
+};
+
 export default function Login() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -44,8 +57,8 @@ export default function Login() {
   const [passwordError, setPasswordError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isResending, setIsResending] = useState(false);
+  const [lockUntil, setLockUntil] = useState(0);
   const [lockSeconds, setLockSeconds] = useState(0);
-  const [lockedIdentifier, setLockedIdentifier] = useState("");
   const [otpExpiresAt, setOtpExpiresAt] = useState(null);
   const [otpSecondsLeft, setOtpSecondsLeft] = useState(300);
   const [sessionCheckComplete, setSessionCheckComplete] = useState(false);
@@ -158,17 +171,59 @@ export default function Login() {
   }, [sessionCheckComplete]);
 
   useEffect(() => {
-    if (lockSeconds <= 0) return undefined;
-    const timer = window.setTimeout(() => {
-      if (lockSeconds <= 1) {
-        setLockSeconds(0);
-        setLockedIdentifier("");
-      } else {
-        setLockSeconds(lockSeconds - 1);
+    const applyCooldown = (until = readLoginCooldownUntil()) => {
+      const remaining = Math.max(0, Math.ceil((Number(until) - Date.now()) / 1000));
+      if (remaining > 0) {
+        setLockUntil(Number(until));
+        setLockSeconds(remaining);
+        return;
       }
-    }, 1000);
-    return () => window.clearTimeout(timer);
-  }, [lockSeconds]);
+      setLockUntil(0);
+      setLockSeconds(0);
+      try {
+        const storedUntil = readLoginCooldownUntil();
+        if (storedUntil > 0 && storedUntil <= Date.now()) {
+          window.localStorage.removeItem(LOGIN_COOLDOWN_KEY);
+        }
+      } catch {
+        // Browser storage is optional; the backend still enforces the limit.
+      }
+    };
+
+    const handleStorage = (event) => {
+      if (event.key === LOGIN_COOLDOWN_KEY) {
+        applyCooldown(Number(event.newValue) || 0);
+      }
+    };
+
+    applyCooldown();
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, []);
+
+  useEffect(() => {
+    if (lockUntil <= 0) return undefined;
+    const updateCountdown = () => {
+      const storedUntil = readLoginCooldownUntil();
+      const effectiveUntil = Math.max(lockUntil, storedUntil);
+      if (effectiveUntil !== lockUntil) setLockUntil(effectiveUntil);
+      const remaining = Math.max(0, Math.ceil((effectiveUntil - Date.now()) / 1000));
+      setLockSeconds(remaining);
+      if (remaining <= 0) {
+        setLockUntil(0);
+        try {
+          if (readLoginCooldownUntil() <= Date.now()) {
+            window.localStorage.removeItem(LOGIN_COOLDOWN_KEY);
+          }
+        } catch {
+          // Browser storage is optional; the backend still enforces the limit.
+        }
+      }
+    };
+    updateCountdown();
+    const timer = window.setInterval(updateCountdown, 1000);
+    return () => window.clearInterval(timer);
+  }, [lockUntil]);
 
   useEffect(() => {
     if (!adminChallengeToken || !otpExpiresAt) return undefined;
@@ -182,22 +237,18 @@ export default function Login() {
     return () => window.clearInterval(timer);
   }, [adminChallengeToken, otpExpiresAt]);
 
-  // The server lock is per account, so the countdown note and submit block
-  // apply only while the typed identifier matches the locked one. Typing a
-  // different account hides the note and allows signing in without refresh.
-  const isLockedIdentifier =
-    lockSeconds > 0 &&
-    lockedIdentifier !== "" &&
-    identifier.trim().toLowerCase() === lockedIdentifier;
+  // A server-issued 429 applies to the whole sign-in form for the full
+  // Retry-After window. Changing the identifier must not bypass the cooldown.
+  const isLoginLocked = lockSeconds > 0;
 
-  const lockMessage = isLockedIdentifier
-    ? `Too many incorrect attempts. Try again in ${Math.floor(lockSeconds / 60)}:${String(lockSeconds % 60).padStart(2, "0")}.`
+  const lockMessage = isLoginLocked
+    ? `Too many authentication requests. Try again in ${Math.floor(lockSeconds / 60)}:${String(lockSeconds % 60).padStart(2, "0")}.`
     : "";
 
   const handleSubmit = async (event) => {
     event.preventDefault();
     if (isSubmitting) return;
-    if (isLockedIdentifier) return;
+    if (isLoginLocked) return;
 
     if (adminChallengeToken) {
       if (!/^\d{6}$/.test(otp)) {
@@ -255,13 +306,6 @@ export default function Login() {
       return;
     }
 
-    if (
-      lockedIdentifier &&
-      trimmedIdentifier.toLowerCase() !== lockedIdentifier
-    ) {
-      window.dispatchEvent(new Event("waterwise:login-account-switched"));
-    }
-
     setIsSubmitting(true);
     setMessage("");
     setIdentifierError("");
@@ -307,45 +351,33 @@ export default function Login() {
       const retryAfterSeconds = Number(
         error.cause?.response?.data?.retryAfterSeconds ?? 0,
       );
-      const failedAttempts = Number(
-        error.cause?.response?.data?.failedAttempts ?? 0,
-      );
-      const remainingAttempts = Number(
-        error.cause?.response?.data?.remainingAttempts ?? 0,
-      );
       const isCredentialError =
-        [400, 401].includes(status) ||
+        status === 401 ||
         /invalid (email|username|password|credentials)/i.test(error.message);
 
       if (status === 429 && retryAfterSeconds > 0) {
-        setLockSeconds(retryAfterSeconds);
-        setLockedIdentifier(trimmedIdentifier.toLowerCase());
-        setIdentifierError("");
-        setPasswordError("");
-        setMessage("");
-      } else if (isCredentialError && errorField === "identifier") {
-        setIdentifierError(error.message || "Email address or username was not found.");
-        setPasswordError("");
-        setMessage("");
-        requestAnimationFrame(() => identifierRef.current?.focus());
-      } else if (isCredentialError && errorField === "password") {
-        setIdentifierError("");
-        const attemptWarning = failedAttempts >= 3 && remainingAttempts > 0
-          ? `${remainingAttempts} login attempt${remainingAttempts === 1 ? "" : "s"} remaining before your account is temporarily locked.`
-          : "";
-        setPasswordError(
-          attemptWarning
-            ? `Incorrect password. ${attemptWarning}`
-            : error.message || "Incorrect password.",
-        );
-        setMessage("");
-        if (attemptWarning) {
-          toast.warning("Login attempts running out", attemptWarning);
+        // eslint-disable-next-line react-hooks/purity -- runs only after a submitted login request receives 429
+        const now = Date.now();
+        const requestedUntil = now + retryAfterSeconds * 1000;
+        const nextUntil = Math.max(readLoginCooldownUntil(), requestedUntil);
+        setLockUntil(nextUntil);
+        setLockSeconds(Math.max(0, Math.ceil((nextUntil - now) / 1000)));
+        try {
+          window.localStorage.setItem(LOGIN_COOLDOWN_KEY, String(nextUntil));
+        } catch {
+          // Continue with in-memory cooldown if browser storage is unavailable.
         }
+        setIdentifierError("");
+        setPasswordError("");
+        setMessage("");
+      } else if (isCredentialError && errorField === "credentials") {
+        setIdentifierError(INVALID_CREDENTIALS_MESSAGE);
+        setPasswordError(INVALID_CREDENTIALS_MESSAGE);
+        setMessage("");
         requestAnimationFrame(() => passwordRef.current?.focus());
       } else if (isCredentialError) {
-        setIdentifierError("");
-        setPasswordError("Incorrect password.");
+        setIdentifierError(INVALID_CREDENTIALS_MESSAGE);
+        setPasswordError(INVALID_CREDENTIALS_MESSAGE);
         setMessage("");
         requestAnimationFrame(() => passwordRef.current?.focus());
       } else {
@@ -463,15 +495,27 @@ export default function Login() {
               <div className="relative mt-2">
                 <FiMail aria-hidden="true" className={`pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 ${identifierError ? "text-red-500" : "text-slate-400"}`} />
                 <input
-                  aria-describedby={identifierError ? "login-identifier-error" : undefined}
+                  aria-describedby={identifierError
+                    ? identifierError === INVALID_CREDENTIALS_MESSAGE
+                      ? "login-credentials-error"
+                      : "login-identifier-error"
+                    : undefined}
                   aria-invalid={Boolean(identifierError)}
                   autoComplete="username"
           className="ww-field py-3 pl-12 pr-4 text-sm"
-          disabled={isSubmitting}
+          disabled={isSubmitting || isLoginLocked}
           id="login-identifier"
                   onChange={(event) => {
                     setIdentifier(event.target.value);
-                    if (identifierError) setIdentifierError("");
+                    if (
+                      identifierError === INVALID_CREDENTIALS_MESSAGE &&
+                      passwordError === INVALID_CREDENTIALS_MESSAGE
+                    ) {
+                      setIdentifierError("");
+                      setPasswordError("");
+                    } else if (identifierError) {
+                      setIdentifierError("");
+                    }
                     if (message) setMessage("");
                   }}
                   placeholder="name@sucolwater.gov"
@@ -480,7 +524,7 @@ export default function Login() {
                   value={identifier}
                 />
               </div>
-              {identifierError && (
+              {identifierError && identifierError !== INVALID_CREDENTIALS_MESSAGE && (
                 <p className="mt-2 text-[13px] font-semibold text-red-700" id="login-identifier-error">
                   {identifierError}
                 </p>
@@ -495,15 +539,27 @@ export default function Login() {
               <div className="relative mt-2">
                 <FiLock aria-hidden="true" className={`pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 ${passwordError ? "text-red-500" : "text-slate-400"}`} />
                 <input
-                  aria-describedby={passwordError ? "login-password-error" : undefined}
+                  aria-describedby={passwordError
+                    ? passwordError === INVALID_CREDENTIALS_MESSAGE
+                      ? "login-credentials-error"
+                      : "login-password-error"
+                    : undefined}
                   aria-invalid={Boolean(passwordError)}
                   autoComplete="current-password"
           className="ww-field py-3 pl-12 pr-12 text-sm"
-          disabled={isSubmitting}
+          disabled={isSubmitting || isLoginLocked}
           id="login-password"
                   onChange={(event) => {
                     setPassword(event.target.value);
-                    if (passwordError) setPasswordError("");
+                    if (
+                      identifierError === INVALID_CREDENTIALS_MESSAGE &&
+                      passwordError === INVALID_CREDENTIALS_MESSAGE
+                    ) {
+                      setIdentifierError("");
+                      setPasswordError("");
+                    } else if (passwordError) {
+                      setPasswordError("");
+                    }
                     if (message) setMessage("");
                   }}
                   placeholder="Enter password"
@@ -515,7 +571,7 @@ export default function Login() {
                   aria-label={showPassword ? "Hide password" : "Show password"}
                   aria-pressed={showPassword}
                   className="absolute inset-y-0 right-0 flex w-12 items-center justify-center rounded-r-xl text-slate-500 transition hover:text-water-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-water-600"
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || isLoginLocked}
                   onClick={() => setShowPassword((visible) => !visible)}
                   type="button"
                 >
@@ -527,7 +583,12 @@ export default function Login() {
                 </button>
               </div>
               {passwordError && (
-                <p className="mt-2 text-[13px] font-semibold text-red-700" id="login-password-error">
+                <p
+                  className="mt-2 text-[13px] font-semibold text-red-700"
+                  id={passwordError === INVALID_CREDENTIALS_MESSAGE
+                    ? "login-credentials-error"
+                    : "login-password-error"}
+                >
                   {passwordError}
                 </p>
               )}
@@ -536,8 +597,8 @@ export default function Login() {
             {!adminChallengeToken && (
             <button
               className="ww-primary-button flex min-h-12 w-full items-center justify-center gap-2 px-5 py-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-water-600 focus-visible:ring-offset-2 disabled:cursor-default disabled:bg-water-500 disabled:opacity-90"
-              disabled={isSubmitting || isLockedIdentifier}
-              style={{ cursor: isSubmitting ? "default" : undefined }}
+              disabled={isSubmitting || isLoginLocked}
+              style={{ cursor: isSubmitting || isLoginLocked ? "default" : undefined }}
               type="submit"
             >
               {isSubmitting && <FiLoader aria-hidden="true" className="h-5 w-5 animate-spin" />}
