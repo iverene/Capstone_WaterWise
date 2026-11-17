@@ -91,15 +91,27 @@ export const staff = {
   meterReaders: [{ id: 3, username: 'reader', email: 'reader@waterwise.test', status: 'active', created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z' }],
 }
 
+// Shape of backend buildReadingContext() (models/consumptionModels.js).
 export const recordingContexts = consumers.slice(0, 2).map((c, i) => ({
   consumer_id: c.id,
-  consumerId: c.id,
   consumer_name: c.full_name,
-  name: c.full_name,
-  username: c.username,
   purok_no: c.purok_no,
-  previous_reading: i === 0 ? 130 : 44,
+  status: 'active',
+  has_previous_record: true,
+  latest_reading_id: i === 0 ? 102 : 103,
   latest_reading_date: i === 0 ? '2026-03-05' : '2026-03-06',
-  has_reading_this_month: false,
+  latest_reading_source: 'actual',
+  latest_created_at: i === 0 ? '2026-03-05T02:00:00Z' : '2026-03-06T02:00:00Z',
+  latest_previous_reading: i === 0 ? 118 : 40,
+  latest_present_reading: i === 0 ? 130 : 44,
+  latest_consumption: i === 0 ? 12 : 4,
+  latest_carried_consumption: 0,
+  average_recent_consumption: i === 0 ? 15 : 4,
+  average_window: 3,
+  average_sample_count: 2,
   open_incident: null,
+  has_reading_in_selected_month: false,
+  can_record: true,
+  recording_block_reason: null,
+  current_month_receipt: null,
 }))
