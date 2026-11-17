@@ -29,7 +29,8 @@ export const tableForRole = (role) =>
  */
 export function allowAccount(db, { id = 1, role = "admin", status = "active", password = "hash" } = {}) {
   db.respond(tableForRole(role), (q) =>
-    q.isSelect && q.eq("id") === id && String(q.op("select")?.[0] ?? "").includes("password, status")
+    // Matches only the auth middleware's session lookup, so tests can seed full accounts separately.
+    q.isSelect && Number(q.eq("id")) === id && q.op("select")?.[0] === "password, status, created_at"
       ? { data: { password, status, created_at: "2025-01-01T00:00:00Z" }, error: null }
       : undefined,
   );
