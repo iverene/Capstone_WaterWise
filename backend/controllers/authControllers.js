@@ -569,17 +569,18 @@ export async function login(req, res) {
     }
     return res.status(200).json({ success: true, user });
   } catch (error) {
+    const isCredentialFailure = error.statusCode === 401 && error.field === "credentials";
     return res.status(error.statusCode ?? 500).json({
       success: false,
       message: error.message || "Login failed.",
       ...(error.field ? { field: error.field } : {}),
-      ...(error.retryAfterSeconds
+      ...(!isCredentialFailure && error.retryAfterSeconds
         ? { retryAfterSeconds: error.retryAfterSeconds }
         : {}),
-      ...(Number.isInteger(error.failedAttempts)
+      ...(!isCredentialFailure && Number.isInteger(error.failedAttempts)
         ? { failedAttempts: error.failedAttempts }
         : {}),
-      ...(Number.isInteger(error.remainingAttempts)
+      ...(!isCredentialFailure && Number.isInteger(error.remainingAttempts)
         ? { remainingAttempts: error.remainingAttempts }
         : {}),
     });

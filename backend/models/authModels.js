@@ -10,6 +10,20 @@ const ACCOUNT_SOURCES = [
   { role: "consumer", table: "consumers" },
 ];
 
+// Keep unknown-identifier failures computationally similar to a real password
+// check. This is a fixed bcrypt hash of a non-user sentinel and is never used
+// to authenticate an account.
+const DUMMY_PASSWORD_HASH = "$2b$12$YOuPgBGIYmQGpdZYTzwhdOd/JavqXxHXRs//xfYeH60HQkfwH157S";
+const GENERIC_LOGIN_ERROR = "Invalid email/username or password.";
+const MINIMUM_FAILED_LOGIN_MS = 750;
+
+const finishFailedLoginWindow = async (startedAt) => {
+  const remaining = MINIMUM_FAILED_LOGIN_MS - (Date.now() - startedAt);
+  if (remaining > 0) {
+    await new Promise((resolve) => setTimeout(resolve, remaining));
+  }
+};
+
 const getAccountSource = (role) => ACCOUNT_SOURCES.find((item) =>
   item.role === role || (role === "super-admin" && item.role === "admin")
 );
@@ -61,6 +75,7 @@ const verifyAndUpgradePassword = async (_table, account, password) => {
 };
 
 export async function authenticateAccount(identifier, password) {
+  const credentialCheckStartedAt = Date.now();
   const normalizedIdentifier = String(identifier ?? "").trim().toLowerCase();
   if (!normalizedIdentifier) {
     const error = new Error("Email address or username is required.");
@@ -76,7 +91,6 @@ export async function authenticateAccount(identifier, password) {
   }
 
   let identifierMatched = false;
-  let loginAttemptStatus = null;
 
   for (const source of ACCOUNT_SOURCES) {
     let account = await findAccount(source.table, normalizedIdentifier);
@@ -87,9 +101,18 @@ export async function authenticateAccount(identifier, password) {
     identifierMatched = true;
 
     const role = source.role === "admin" && account.role === "super-admin" ? "super-admin" : source.role;
-    const checked = await checkAccountPassword(account.id, role, password);
+    let checked;
+    try {
+      checked = await checkAccountPassword(account.id, role, password);
+    } catch (error) {
+      // Login protection still locks real accounts internally. Do not expose
+      // whether the identifier is inactive, locked, busy, or otherwise real.
+      // Preserve genuine service failures so operators can detect an outage.
+      if (error.statusCode >= 500) throw error;
+      await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
+      continue;
+    }
     if (!checked.matched) {
-      loginAttemptStatus = checked;
       continue;
     }
     account = checked.account;
@@ -109,17 +132,14 @@ export async function authenticateAccount(identifier, password) {
     };
   }
 
-  const error = new Error(
-    identifierMatched
-      ? "Incorrect password."
-      : "Email address or username was not found.",
-  );
-  error.statusCode = 401;
-  error.field = identifierMatched ? "password" : "identifier";
-  if (identifierMatched && loginAttemptStatus) {
-    error.failedAttempts = loginAttemptStatus.failedAttempts;
-    error.remainingAttempts = loginAttemptStatus.remainingAttempts;
+  if (!identifierMatched) {
+    await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
   }
+  await finishFailedLoginWindow(credentialCheckStartedAt);
+
+  const error = new Error(GENERIC_LOGIN_ERROR);
+  error.statusCode = 401;
+  error.field = "credentials";
   throw error;
 }
 

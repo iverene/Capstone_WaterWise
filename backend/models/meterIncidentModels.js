@@ -200,7 +200,13 @@ export async function getConsumerIncidentHistory(consumerId) {
   if (error) {
     throw createError(`Failed to retrieve the meter history: ${error.message}`, 500);
   }
-  return (data ?? []).map(normalizeIncident);
+  const incidents = [];
+  for (let offset = 0; offset < (data ?? []).length; offset += 25) {
+    incidents.push(...await Promise.all(
+      data.slice(offset, offset + 25).map(normalizeIncidentWithCurrentProjection),
+    ));
+  }
+  return incidents;
 }
 
 export async function getOpenIncidentForConsumer(consumerId) {
@@ -216,7 +222,7 @@ export async function getOpenIncidentForConsumer(consumerId) {
   if (error) {
     throw createError(`Failed to retrieve the open meter incident: ${error.message}`, 500);
   }
-  return normalizeIncident(data);
+  return normalizeIncidentWithCurrentProjection(data);
 }
 
 const assertConsumer = async (consumerId) => {
@@ -347,10 +353,10 @@ export async function resolveIncidentPriorUsage(
     const incidentDate = manilaDate(effectiveDate ?? new Date());
     const currentReadingDate = manilaDate(readingDate ?? new Date());
     const elapsedDays = calendarDaysBetween(latest.readingDate, incidentDate);
-    // A replacement logged and applied on the same calendar day carries the
-    // latest recorded consumption, even when that latest reading is older
-    // than the incident date.
-    if (incidentDate === currentReadingDate) {
+    // The previous-consumption shortcut only applies when the replacement,
+    // application, and latest reading all fall on the same calendar day.
+    // Otherwise the elapsed-day policy below remains authoritative.
+    if (incidentDate === currentReadingDate && elapsedDays === 0) {
       return {
         priorUsage: Math.round(latest.consumption),
         basis: "previous_consumption",
@@ -629,5 +635,11 @@ export async function listOpenIncidents() {
   if (error) {
     throw createError(`Failed to retrieve open meter incidents: ${error.message}`, 500);
   }
-  return (data ?? []).map(normalizeIncident);
+  const incidents = [];
+  for (let offset = 0; offset < (data ?? []).length; offset += 25) {
+    incidents.push(...await Promise.all(
+      data.slice(offset, offset + 25).map(normalizeIncidentWithCurrentProjection),
+    ));
+  }
+  return incidents;
 }

@@ -273,7 +273,7 @@ VAPID_SUBJECT=mailto:admin@example.com
 # Authentication hardening defaults
 OTP_EXPIRY=5m
 OTP_MAX_ATTEMPTS=5
-OTP_RESEND_COOLDOWN_SECONDS=300
+OTP_RESEND_COOLDOWN=3m
 LOGIN_MAX_ATTEMPTS=5
 LOGIN_LOCKOUT_MINUTES=3
 RATE_LIMIT_ENABLED=true
@@ -396,6 +396,7 @@ The uniform response and timing padding prevent the public endpoint from reveali
 - `otp_challenges` counts and consumes OTP attempts atomically in Postgres. Five incorrect guesses exhaust the challenge by default, even when requests arrive concurrently.
 - Login password checks reserve a database lease before bcrypt comparison and finalize failed attempts/lockout atomically. The default is five incorrect attempts followed by a three-minute lockout.
 - `auth_request_limits` reserves authentication-request capacity before controller execution. The limit therefore persists across backend restarts and is shared by concurrent backend instances.
+- The first configured set of requests is allowed; the following request starts the full cooldown period. Blocked retries do not extend that cooldown. Existing databases should apply `backend/db/auth_rate_limit_cooldown_migration.sql`.
 - General global and per-account traffic counters remain process-local; only authentication enforcement uses the persistent Postgres reservation.
 - Security database failures fail closed with `503` instead of falling back to a weaker in-memory counter.
 
