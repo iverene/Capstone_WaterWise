@@ -965,9 +965,11 @@ export default function ReportMeterIncidentPage() {
                 <div>
                   <dt className="font-semibold text-slate-500">Carried over</dt>
                   <dd className="mt-0.5 font-mono font-bold tabular-nums text-navy-900">
-                    {Number(openIncident.priorUsage).toLocaleString()} m³
+                    {Number(openIncident.currentPriorUsage ?? openIncident.priorUsage).toLocaleString()} m³
                     <span className="ml-1 font-sans font-semibold text-slate-500">
-                      · {PRIOR_USAGE_BASIS_LABELS[openIncident.priorUsageBasis] ?? openIncident.priorUsageBasis}
+                      · {PRIOR_USAGE_BASIS_LABELS[
+                        openIncident.currentPriorUsageBasis ?? openIncident.priorUsageBasis
+                      ] ?? openIncident.currentPriorUsageBasis ?? openIncident.priorUsageBasis}
                     </span>
                   </dd>
                 </div>

@@ -71,7 +71,9 @@ export default function ConsumptionEntryPanel({ consumer, onCancel, onDirtyChang
   const hasValues = previousReading !== "" && previousReading != null && currentReading !== "";
   const belowPrevious = hasValues && Number.isFinite(previousValue) && Number.isFinite(currentValue) && currentValue < previousValue;
 
-  const priorUsage = appliesIncident ? Number(openIncident.priorUsage ?? 0) : null;
+  const projectedPriorUsage = openIncident?.currentPriorUsage ?? openIncident?.priorUsage;
+  const projectedPriorUsageBasis = openIncident?.currentPriorUsageBasis ?? openIncident?.priorUsageBasis;
+  const priorUsage = appliesIncident ? Number(projectedPriorUsage ?? 0) : null;
   const baselineValue = Number(openIncident?.newBaseline ?? 0);
   const newMeterUsage = hasValues ? Number((currentValue - baselineValue).toFixed(2)) : 0;
   const effectiveCarry = noUsageConfirmed ? 0 : Number(priorUsage ?? 0);
@@ -85,7 +87,7 @@ export default function ConsumptionEntryPanel({ consumer, onCancel, onDirtyChang
   const estimatedBill = computeTieredBill(safeConsumption, rates);
   const billBreakdown = breakdownTieredBill(safeConsumption, rates);
   const incidentBasis = appliesIncident
-    ? incidentBasisLabel[openIncident.priorUsageBasis] ?? "Replacement calculation"
+    ? incidentBasisLabel[projectedPriorUsageBasis] ?? "Replacement calculation"
     : null;
   const anomalyBaseline = consumer.averageRecentConsumption;
   // An incident reading carries the old meter's usage on purpose, so only the new
@@ -229,7 +231,7 @@ export default function ConsumptionEntryPanel({ consumer, onCancel, onDirtyChang
                 <div>
                   <p className="text-sm font-bold text-navy-900">Open meter record</p>
                   <p className="mt-0.5 text-xs leading-5 text-slate-600">
-                    Carried over <span className="font-mono font-bold text-navy-900">{Number(openIncident.priorUsage).toLocaleString()} m³</span>
+                    Carried over <span className="font-mono font-bold text-navy-900">{Number(projectedPriorUsage).toLocaleString()} m³</span>
                     {" "}· Basis: <span className="font-semibold text-navy-900">{noUsageConfirmed ? "Minimum charge (no usage)" : incidentBasis}</span>
                     {" "}· New baseline <span className="font-mono font-bold text-navy-900">{Number(openIncident.newBaseline).toLocaleString()} m³</span>
                     {openIncident.newMeterSerial ? ` · Meter ${openIncident.newMeterSerial}` : ""}

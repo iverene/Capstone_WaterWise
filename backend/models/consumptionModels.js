@@ -5,6 +5,7 @@ import { fetchAllPages } from "../utils/supabasePagination.js";
 import { wholeMeterValue } from "../utils/meterReadingPolicy.js";
 import { composeFullName } from "./consumerModels.js";
 import {
+  getMeterIncident,
   listOpenIncidents,
   normalizeIncident,
   resolveIncidentPriorUsage,
@@ -393,8 +394,8 @@ const buildReadingContext = (consumer, records, billings, readingDate, options =
           id: openIncident.id,
           incident_type: openIncident.incidentType,
           effective_date: openIncident.effectiveDate,
-          prior_usage: openIncident.priorUsage,
-          prior_usage_basis: openIncident.priorUsageBasis,
+          prior_usage: openIncident.currentPriorUsage ?? openIncident.priorUsage,
+          prior_usage_basis: openIncident.currentPriorUsageBasis ?? openIncident.priorUsageBasis,
           new_baseline: openIncident.newBaseline,
           new_meter_serial: openIncident.newMeterSerial,
           expires_at: openIncident.expiresAt,
@@ -675,6 +676,38 @@ export const createConsumptionReading = async ({
   let incidentPayload = null;
   if (incident && typeof incident === "object") {
     if (incident.id != null) {
+      // Open incidents can outlive the day on which they were recorded. Resolve
+      // the date-based carry again immediately before billing, then persist the
+      // authoritative values that the database transaction will consume.
+      const existingIncident = await getMeterIncident(incident.id);
+      if (Number(existingIncident.consumerId) !== parsedConsumerId) {
+        throw readingError("This meter incident does not belong to the selected consumer.", 409);
+      }
+      const resolved = await resolveIncidentPriorUsage(parsedConsumerId, {
+        oldFinalReading: existingIncident.oldFinalReading,
+        effectiveDate: existingIncident.effectiveDate,
+        readingDate: new Date(),
+      });
+      const { data: refreshedIncident, error: refreshError } = await supabase
+        .from("meter_incidents")
+        .update({
+          prior_usage: resolved.priorUsage,
+          prior_usage_basis: resolved.basis,
+          average_window: resolved.window,
+          average_value: resolved.averageValue,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", Number(incident.id))
+        .eq("consumer_id", parsedConsumerId)
+        .in("status", ["pending", "authorized"])
+        .select("id")
+        .maybeSingle();
+      if (refreshError) {
+        throw readingError(`Failed to refresh the meter incident calculation: ${refreshError.message}`, 500);
+      }
+      if (!refreshedIncident) {
+        throw readingError("This meter incident is no longer available for a reading.", 409);
+      }
       incidentPayload = {
         id: Number(incident.id),
         forceMinimumCharge: incident.forceMinimumCharge === true,
