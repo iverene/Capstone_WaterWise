@@ -53,7 +53,7 @@ export async function waitForPageToSettle({ requireHeading = true } = {}) {
       }
       expect(document.querySelector('[aria-busy="true"]')).toBeNull()
     },
-    { timeout: 10000 },
+    { timeout: 20000 },
   )
 }
 

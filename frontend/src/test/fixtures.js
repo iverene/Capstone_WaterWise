@@ -43,8 +43,9 @@ export const events = [
   { id: 502, title: 'Barangay fiesta', description: 'Expect higher demand.', event_date: '2026-01-20', event_time: '08:00:00', location: 'All Puroks', tags: ['Community'], status: 'Scheduled', created_by: 2, created_at: '2026-01-01T02:00:00Z', updated_at: '2026-01-01T02:00:00Z' },
 ]
 
+// Shape of backend normalizeIncident() (models/meterIncidentModels.js).
 export const incidents = [
-  { id: 601, consumer_id: 11, consumer_name: 'Maria Reyes', incident_type: 'replacement', effective_date: '2026-03-01', old_meter_serial: 'OLD-001', old_final_reading: 40, prior_usage: 4, prior_usage_basis: 'actual', new_meter_serial: 'NEW-001', new_baseline: 0, status: 'open', review_status: 'pending', source: 'meter-reader', notes: '', created_at: '2026-03-01T02:00:00Z', consumers: consumerJoin(consumers[1]) },
+  { id: 601, consumerId: 11, consumerName: 'Maria Reyes', incidentType: 'replacement', effectiveDate: '2026-03-01', oldMeterSerial: 'OLD-001', oldFinalReading: 40, priorUsage: 4, priorUsageBasis: 'actual', averageWindow: null, averageValue: null, newMeterSerial: 'NEW-001', newBaseline: 0, status: 'open', reviewStatus: 'pending', source: 'meter-reader', recordedById: 3, recordedByRole: 'meter-reader', approvedById: null, approvedAt: null, rejectedReason: null, expiresAt: '2026-05-01T00:00:00Z', notes: '', createdAt: '2026-03-01T02:00:00Z', updatedAt: '2026-03-01T02:00:00Z', currentPriorUsage: 4, currentPriorUsageBasis: 'actual', currentAverageWindow: null, currentAverageValue: null, currentBasisIsProjection: false, purokNo: 3 },
 ]
 
 export const dashboardMetrics = {

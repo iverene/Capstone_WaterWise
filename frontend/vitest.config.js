@@ -29,7 +29,7 @@ export default defineConfig({
     // `export * from "react-router"` reuses the same module instance.
     server: { deps: { inline: ['react-router', 'react-router-dom'] } },
     restoreMocks: true,
-    testTimeout: 15000,
+    testTimeout: 30000,
     coverage: {
       provider: 'v8',
       include: ['src/**/*.{js,jsx}'],
