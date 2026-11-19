@@ -6,11 +6,8 @@ const EVENT_CATEGORIES = [
   "Barangay fiesta",
   "Community celebration",
   "Special occasion",
-  "Barangay assembly",
   "Sports activity",
   "Health program",
-  "Clean-up drive",
-  "Religious occasion",
   "Youth activity",
   "Holiday observance",
 ];
