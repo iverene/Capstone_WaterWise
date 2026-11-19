@@ -18,6 +18,7 @@ import {
 } from "../services/consumptionAPI";
 import LoadingSkeleton from "./LoadingSkeleton";
 import ChartTooltip from "./ChartTooltip";
+import { formatYearMonth } from "../utils/chartPeriod";
 
 const MONTH_ORDER = [
   "january",
@@ -125,10 +126,12 @@ function MonthlyConsumptionTrend() {
       }
 
       const predictionMonth =
-        predictionData?.predictionMonth ??
-        predictionData?.prediction_month ??
-        predictionData?.month ??
-        predictionData?.period ??
+        formatYearMonth(predictionData?.targetPeriod) ||
+        predictionData?.targetLabel ||
+        predictionData?.predictionMonth ||
+        predictionData?.prediction_month ||
+        predictionData?.month ||
+        predictionData?.period ||
         "Next Month";
 
       const connectedHistory = lastFiveMonths.map((record, index) => ({
@@ -294,7 +297,10 @@ function formatMonthLabel(value) {
   );
 
   if (matchedMonthIndex >= 0) {
-    return MONTH_LABELS[matchedMonthIndex];
+    const year = String(value ?? "").match(/(19|20)\d{2}/)?.[0];
+    return year
+      ? `${MONTH_LABELS[matchedMonthIndex]} '${year.slice(2)}`
+      : MONTH_LABELS[matchedMonthIndex];
   }
 
   return value || "Next Month";

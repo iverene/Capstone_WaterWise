@@ -19,7 +19,7 @@ import {
   fetchAllPuroksYearlyHistory,
   fetchAllPuroksYearlyPrediction,
 } from "../services/consumptionAPI";
-import { manilaCalendar, monthBuckets, parseYearMonth, yearBuckets } from "../utils/chartPeriod";
+import { formatYearMonth, manilaCalendar, monthBuckets, monthBucketsBefore, parseYearMonth, yearBuckets } from "../utils/chartPeriod";
 import ChartTooltip from "./ChartTooltip";
 import LoadingSkeleton from "./LoadingSkeleton";
 
@@ -188,18 +188,22 @@ function PerPurokConsumptionTrend() {
           };
         });
 
-        // Zero-filled trailing windows: elapsed months/years with no readings
-        // plot at zero instead of vanishing and faking each purok's trend.
+        // Monthly history ends immediately before the explicit forecast target.
+        // Missing readings remain gaps instead of appearing as actual zero usage.
         const anchorYear = Number(purokHistory?.latestYear) || manilaCalendar().year;
         let windowHistory;
         if (period === "Monthly") {
-          const buckets = monthBuckets({ count: 6 });
-          const totals = new Map(buckets.map((bucket) => [bucket.key, 0]));
+          const targetPeriod = purokPrediction?.targetPeriod ?? predictionList[0]?.targetPeriod;
+          const targetBuckets = monthBucketsBefore(targetPeriod, 6);
+          const buckets = targetBuckets.length ? targetBuckets : monthBuckets({ count: 6 });
+          const totals = new Map(buckets.map((bucket) => [bucket.key, null]));
           for (const record of normalizedHistory) {
             const position = parseYearMonth(record?.month ?? record?.label, anchorYear);
             if (!position || position.monthIndex < 0) continue;
             const key = `${position.year ?? anchorYear}-${String(position.monthIndex + 1).padStart(2, "0")}`;
-            if (totals.has(key)) totals.set(key, totals.get(key) + Number(record.consumption ?? 0));
+            if (totals.has(key)) {
+              totals.set(key, Number(totals.get(key) ?? 0) + Number(record.consumption ?? 0));
+            }
           }
           windowHistory = buckets.map((bucket) => ({
             consumption: totals.get(bucket.key),
@@ -234,23 +238,26 @@ function PerPurokConsumptionTrend() {
         const hasPrediction = rawPredictionValue !== null && rawPredictionValue !== undefined && rawPredictionValue !== "";
         const predictionValue = hasPrediction ? Number(rawPredictionValue) : null;
 
+        let lastActualIndex = -1;
+        windowHistory.forEach((record, index) => {
+          if (record.consumption !== null && record.consumption !== undefined) {
+            lastActualIndex = index;
+          }
+        });
         const connectedHistory = windowHistory.map((record, index) => ({
           ...record,
 
           predicted:
-            index === windowHistory.length - 1 ? record.consumption : null,
+            index === lastActualIndex ? record.consumption : null,
         }));
 
         let predictionLabel = "Next";
 
         if (period === "Monthly") {
-          const lastLabel = windowHistory[windowHistory.length - 1]?.label;
-
-          const { monthIndex } = normalizeMonth(lastLabel);
-
-          if (monthIndex >= 0) {
-            predictionLabel = MONTH_LABELS[(monthIndex + 1) % 12];
-          }
+          predictionLabel =
+            formatYearMonth(purokPrediction?.targetPeriod ?? predictionList[0]?.targetPeriod) ||
+            purokPrediction?.targetLabel ||
+            "Next";
         } else {
           const lastYear = Number(windowHistory[windowHistory.length - 1]?.year);
 

@@ -43,16 +43,58 @@ export async function getConsumptionSourceVersion({ includeEvents = true } = {})
   }
 
   return {
-    signature: `history-v4:${recordCount}:${latestRecord?.id ?? 0}:${latestRecord?.updated_at ?? "empty"}:events:${eventFingerprint}`,
+    signature: `history-v5:${recordCount}:${latestRecord?.id ?? 0}:${latestRecord?.updated_at ?? "empty"}:events:${eventFingerprint}`,
     recordCount,
     latestConsumptionId: latestRecord?.id ?? null,
   };
 }
 
+export async function getLatestConsumptionReadingPeriod() {
+  const { data, error } = await supabase
+    .from("consumption")
+    .select("reading_date")
+    .order("reading_date", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error) {
+    throw predictionError(
+      `Failed to retrieve the latest consumption period: ${error.message}`,
+    );
+  }
+
+  const readingDate = String(data?.reading_date ?? "");
+  return /^\d{4}-\d{2}-\d{2}$/.test(readingDate)
+    ? readingDate.slice(0, 7)
+    : null;
+}
+
+export async function getConsumptionReadingPeriodById(consumptionId) {
+  const parsedId = Number(consumptionId);
+  if (!Number.isInteger(parsedId) || parsedId < 1) return null;
+  const { data, error } = await supabase
+    .from("consumption")
+    .select("reading_date")
+    .eq("id", parsedId)
+    .maybeSingle();
+
+  if (error) {
+    throw predictionError(
+      `Failed to retrieve the cached prediction source period: ${error.message}`,
+    );
+  }
+
+  const readingDate = String(data?.reading_date ?? "");
+  return /^\d{4}-\d{2}-\d{2}$/.test(readingDate)
+    ? readingDate.slice(0, 7)
+    : null;
+}
+
 export async function getLatestStoredPrediction(cacheKey) {
   const { data, error } = await supabase
     .from("ai_consumption_cache")
-    .select("result_payload")
+    .select("result_payload, latest_consumption_id")
     .eq("result_type", "prediction")
     .eq("cache_key", cacheKey)
     .maybeSingle();
@@ -63,7 +105,7 @@ export async function getLatestStoredPrediction(cacheKey) {
     );
   }
 
-  return data?.result_payload ?? null;
+  return data ?? null;
 }
 
 export async function getLatestPredictionGeneratedAt() {

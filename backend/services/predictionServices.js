@@ -8,7 +8,9 @@ import {
   getPerPurokYearlyHistory,
 } from "./consumptionServices.js";
 import {
+  getConsumptionReadingPeriodById,
   getConsumptionSourceVersion,
+  getLatestConsumptionReadingPeriod,
   getLatestPredictionGeneratedAt,
   getLatestStoredPrediction,
   getStoredPrediction,
@@ -16,6 +18,48 @@ import {
 } from "../models/predictionModels.js";
 
 const pendingPredictions = new Map();
+
+const MONTH_LABEL_FORMATTER = new Intl.DateTimeFormat("en-PH", {
+  month: "long",
+  timeZone: "UTC",
+  year: "numeric",
+});
+
+const forecastPeriodAfter = (sourcePeriod) => {
+  if (!sourcePeriod) return null;
+  const [year, month] = sourcePeriod.split("-").map(Number);
+  const targetDate = new Date(Date.UTC(year, month, 1));
+  const targetPeriod = `${targetDate.getUTCFullYear()}-${String(targetDate.getUTCMonth() + 1).padStart(2, "0")}`;
+  return {
+    sourcePeriod,
+    targetPeriod,
+    targetLabel: MONTH_LABEL_FORMATTER.format(targetDate),
+  };
+};
+
+const monthlyForecastPeriod = async () =>
+  forecastPeriodAfter(await getLatestConsumptionReadingPeriod());
+
+const validPeriodKey = (value) => /^\d{4}-\d{2}$/.test(String(value ?? ""));
+
+const predictionPeriodMetadata = (value) => {
+  if (!validPeriodKey(value?.sourcePeriod) || !validPeriodKey(value?.targetPeriod)) {
+    return {};
+  }
+  return {
+    sourcePeriod: value.sourcePeriod,
+    targetPeriod: value.targetPeriod,
+    targetLabel: String(value.targetLabel ?? value.targetPeriod),
+  };
+};
+
+const attachForecastPeriod = (prediction, forecastPeriod) => {
+  if (!forecastPeriod) return prediction;
+  if (Array.isArray(prediction)) {
+    return prediction.map((item) => ({ ...item, ...forecastPeriod }));
+  }
+  return prediction ? { ...prediction, ...forecastPeriod } : prediction;
+};
 
 const isPlainObject = (value) =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -35,6 +79,7 @@ const normalizePrediction = (result, purok) => {
   return {
     ...(purok ? { purok } : {}),
     predictedConsumption: result.predictedConsumption,
+    ...predictionPeriodMetadata(result),
   };
 };
 
@@ -97,14 +142,16 @@ const parseGeminiJson = (responseText) => {
 const generatePrediction = (prompt, validate) =>
   generateGeminiContent(prompt, (responseText) => validate(parseGeminiJson(responseText)));
 
-const singlePredictionPrompt = ({ historical, period, purok }) => `
+const singlePredictionPrompt = ({ forecastPeriod, historical, period, purok }) => `
 You are a water demand forecasting AI.
 
 ${purok ? `Purok: ${purok}` : "Scope: Overall water consumption"}
 Historical ${period} water consumption:
 ${JSON.stringify(historical)}
 
-Predict only the next ${period === "monthly" ? "month's" : "year's"} water consumption.
+${period === "monthly" && forecastPeriod
+    ? `The latest recorded period is ${forecastPeriod.sourcePeriod}. Predict water consumption specifically for ${forecastPeriod.targetLabel} (${forecastPeriod.targetPeriod}).`
+    : `Predict only the next ${period === "monthly" ? "month's" : "year's"} water consumption.`}
 Return only valid JSON without Markdown or explanations.
 Use this exact format:
 {
@@ -113,33 +160,46 @@ Use this exact format:
 }
 `;
 
-const allPuroksPrompt = ({ historical, period }) => `
+const allPuroksPrompt = ({ forecastPeriod, historical, period }) => `
 You are a water demand forecasting AI.
 
 Historical ${period} water consumption of every purok:
 ${JSON.stringify(historical)}
 
-Predict the next ${period === "monthly" ? "month's" : "year's"} consumption for every supplied purok.
+${period === "monthly" && forecastPeriod
+    ? `The latest recorded period in the system is ${forecastPeriod.sourcePeriod}. Predict water consumption specifically for ${forecastPeriod.targetLabel} (${forecastPeriod.targetPeriod}) for every supplied purok.`
+    : `Predict the next ${period === "monthly" ? "month's" : "year's"} consumption for every supplied purok.`}
 Keep purok names unchanged and return one non-negative prediction per purok.
 Return only a valid JSON array without Markdown or explanations:
 [{"purok":"Purok 1","predictedConsumption":0}]
 `;
 
-const generateSinglePrediction = async ({ historical, period, purok }) => {
-  if (historical.length === 0) return normalizePrediction({ predictedConsumption: 0 }, purok);
+const generateSinglePrediction = async ({ forecastPeriod = null, historical, period, purok }) => {
+  if (historical.length === 0) {
+    return attachForecastPeriod(
+      normalizePrediction({ predictedConsumption: 0 }, purok),
+      forecastPeriod,
+    );
+  }
 
-  return generatePrediction(
-    singlePredictionPrompt({ historical, period, purok }),
-    (result) => normalizePrediction(result, purok),
+  return attachForecastPeriod(
+    await generatePrediction(
+      singlePredictionPrompt({ forecastPeriod, historical, period, purok }),
+      (result) => normalizePrediction(result, purok),
+    ),
+    forecastPeriod,
   );
 };
 
-const generatePurokListPrediction = async ({ historical, period }) => {
+const generatePurokListPrediction = async ({ forecastPeriod = null, historical, period }) => {
   if (historical.length === 0) return [];
 
-  return generatePrediction(
-    allPuroksPrompt({ historical, period }),
-    (result) => normalizePredictionList(result, historical.map(({ purok }) => purok)),
+  return attachForecastPeriod(
+    await generatePrediction(
+      allPuroksPrompt({ forecastPeriod, historical, period }),
+      (result) => normalizePredictionList(result, historical.map(({ purok }) => purok)),
+    ),
+    forecastPeriod,
   );
 };
 
@@ -184,8 +244,9 @@ const getOrGeneratePrediction = async (
   }
 };
 
-export const generateOverallMonthlyPrediction = async () =>
-  getOrGeneratePrediction(
+export const generateOverallMonthlyPrediction = async () => {
+  const forecastPeriod = await monthlyForecastPeriod();
+  return getOrGeneratePrediction(
     {
       cacheKey: "overall:monthly",
       scope: "overall",
@@ -193,10 +254,12 @@ export const generateOverallMonthlyPrediction = async () =>
     },
     async () =>
       generateSinglePrediction({
+        forecastPeriod,
         historical: await getOverallMonthlyHistory(),
         period: "monthly",
       }),
   );
+};
 
 export const generateOverallYearlyPrediction = async () =>
   getOrGeneratePrediction(
@@ -212,8 +275,9 @@ export const generateOverallYearlyPrediction = async () =>
       }),
   );
 
-export const generatePerPurokMonthlyPrediction = async (purok) =>
-  getOrGeneratePrediction(
+export const generatePerPurokMonthlyPrediction = async (purok) => {
+  const forecastPeriod = await monthlyForecastPeriod();
+  return getOrGeneratePrediction(
     {
       cacheKey: `purok:monthly:${purok}`,
       scope: "purok",
@@ -222,11 +286,13 @@ export const generatePerPurokMonthlyPrediction = async (purok) =>
     },
     async () =>
       generateSinglePrediction({
+        forecastPeriod,
         historical: await getPerPurokMonthlyHistory(purok),
         period: "monthly",
         purok,
       }),
   );
+};
 
 export const generatePerPurokYearlyPrediction = async (purok) =>
   getOrGeneratePrediction(
@@ -244,8 +310,9 @@ export const generatePerPurokYearlyPrediction = async (purok) =>
       }),
   );
 
-export const generateAllPuroksMonthlyPrediction = async () =>
-  getOrGeneratePrediction(
+export const generateAllPuroksMonthlyPrediction = async () => {
+  const forecastPeriod = await monthlyForecastPeriod();
+  return getOrGeneratePrediction(
     {
       cacheKey: "all-puroks:monthly",
       scope: "all-puroks",
@@ -253,10 +320,12 @@ export const generateAllPuroksMonthlyPrediction = async () =>
     },
     async () =>
       generatePurokListPrediction({
+        forecastPeriod,
         historical: await getAllPuroksMonthlyHistory(),
         period: "monthly",
       }),
   );
+};
 
 export const generateAllPuroksYearlyPrediction = async () =>
   getOrGeneratePrediction(
@@ -284,23 +353,40 @@ export const generateAllPredictionsService = async () => {
   return { overallMonthly, overallYearly, allPuroksMonthly, allPuroksYearly };
 };
 
-const readStoredPrediction = async (cacheKey, options) =>
-  normalizeStoredPrediction(await getLatestStoredPrediction(cacheKey), options);
+const readStoredPrediction = async (cacheKey, options) => {
+  const stored = await getLatestStoredPrediction(cacheKey);
+  const prediction = normalizeStoredPrediction(
+    stored?.result_payload ?? null,
+    options,
+  );
+  if (options.period !== "monthly" || prediction === null) return prediction;
+  const hasMetadata = Array.isArray(prediction)
+    ? prediction.every((item) => validPeriodKey(item?.targetPeriod))
+    : validPeriodKey(prediction?.targetPeriod);
+  if (hasMetadata) return prediction;
+  const cachedSourcePeriod = await getConsumptionReadingPeriodById(
+    stored?.latest_consumption_id,
+  );
+  return attachForecastPeriod(
+    prediction,
+    forecastPeriodAfter(cachedSourcePeriod) ?? await monthlyForecastPeriod(),
+  );
+};
 
 export const readOverallMonthlyPrediction = () =>
-  readStoredPrediction("overall:monthly", { scope: "overall" });
+  readStoredPrediction("overall:monthly", { scope: "overall", period: "monthly" });
 
 export const readOverallYearlyPrediction = () =>
   readStoredPrediction("overall:yearly", { scope: "overall" });
 
 export const readPerPurokMonthlyPrediction = (purok) =>
-  readStoredPrediction(`purok:monthly:${purok}`, { scope: "purok", purok });
+  readStoredPrediction(`purok:monthly:${purok}`, { scope: "purok", purok, period: "monthly" });
 
 export const readPerPurokYearlyPrediction = (purok) =>
   readStoredPrediction(`purok:yearly:${purok}`, { scope: "purok", purok });
 
 export const readAllPuroksMonthlyPrediction = () =>
-  readStoredPrediction("all-puroks:monthly", { scope: "all-puroks" });
+  readStoredPrediction("all-puroks:monthly", { scope: "all-puroks", period: "monthly" });
 
 export const readAllPuroksYearlyPrediction = () =>
   readStoredPrediction("all-puroks:yearly", { scope: "all-puroks" });
