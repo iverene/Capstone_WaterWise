@@ -319,19 +319,19 @@ export default function PaymentProcessingPage() {
 
       <div
         aria-label="Outstanding payment list controls"
-        className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center"
+        className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(20rem,1fr)_12rem_11rem_14rem] xl:items-center"
         role="search"
       >
         <Search
           ariaLabel="Search residents by name"
-          className="w-full sm:basis-full sm:shrink-0"
+          className="w-full sm:col-span-2 xl:col-span-1"
           onValueChange={setPaymentQuery}
           placeholder="Search resident name"
           value={paymentQuery}
         />
         <Filter
           ariaLabel="Filter residents by payment status"
-          className="w-full sm:w-48 sm:shrink-0"
+          className="w-full"
           onValueChange={setPaymentStatusFilter}
           options={[
             { label: "All statuses", value: "all" },
@@ -341,7 +341,7 @@ export default function PaymentProcessingPage() {
         />
         <Filter
           ariaLabel="Filter residents by purok"
-          className="w-full sm:w-44 sm:shrink-0"
+          className="w-full"
           onValueChange={setPurokFilter}
           options={[{ label: "All puroks", value: "all" }, ...purokOptions.map((option) => ({ label: option, value: option }))]}
           value={purokFilter}
@@ -349,7 +349,7 @@ export default function PaymentProcessingPage() {
         {paymentStatusFilter !== "paid" && (
         <Filter
           ariaLabel="Filter residents by outstanding bill count"
-          className="w-full sm:w-56 sm:shrink-0"
+          className="w-full"
           onValueChange={setPaymentCountFilter}
           options={[
             { label: "All bill counts", value: "all" },
