@@ -1,4 +1,5 @@
 import { generateGeminiContent } from "./geminiService.js";
+import { createHash } from "node:crypto";
 
 import {
   getOverallMonthlyHistory,
@@ -104,6 +105,116 @@ const formatEventsByPurok = (events, puroks) => JSON.stringify(
   ),
 );
 
+const roundMetric = (value) => Math.round(Number(value) * 100) / 100;
+
+const consumptionValue = (record) => {
+  const value = Number(
+    record?.consumption ??
+    record?.totalConsumption ??
+    record?.total_consumption ??
+    record?.value,
+  );
+  return Number.isFinite(value) ? value : null;
+};
+
+const predictionValue = (prediction) => {
+  const value = Number(
+    prediction?.predictedConsumption ??
+    prediction?.prediction ??
+    prediction?.forecast ??
+    prediction?.value,
+  );
+  return Number.isFinite(value) ? value : null;
+};
+
+const recommendationContext = (historical, prediction, period) => {
+  const values = (Array.isArray(historical) ? historical : [])
+    .map(consumptionValue)
+    .filter((value) => value !== null);
+  const baselineValue = values.length
+    ? roundMetric(values.reduce((total, value) => total + value, 0) / values.length)
+    : null;
+  const forecastValue = predictionValue(prediction);
+  const difference = baselineValue !== null && forecastValue !== null
+    ? roundMetric(forecastValue - baselineValue)
+    : null;
+  const percentageDifference = difference !== null && baselineValue !== 0
+    ? roundMetric((difference / baselineValue) * 100)
+    : null;
+
+  let sourcePeriod = prediction?.sourcePeriod ?? null;
+  let targetPeriod = prediction?.targetPeriod ?? null;
+  let targetLabel = prediction?.targetLabel ?? null;
+  if (period === "yearly") {
+    const years = (Array.isArray(historical) ? historical : [])
+      .map((record) => Number(record?.year))
+      .filter(Number.isInteger);
+    const latestYear = years.length ? Math.max(...years) : null;
+    sourcePeriod ??= latestYear === null ? null : String(latestYear);
+    targetPeriod ??= latestYear === null ? null : String(latestYear + 1);
+    targetLabel ??= targetPeriod;
+  }
+
+  return {
+    baselineRecordCount: values.length,
+    baselineValue,
+    difference,
+    forecastValue,
+    percentageDifference,
+    sourcePeriod,
+    targetLabel,
+    targetPeriod,
+  };
+};
+
+const recommendationMetadata = (value) => {
+  if (!isPlainObject(value)) return {};
+  const metadata = {};
+  for (const key of ["sourcePeriod", "targetPeriod", "targetLabel"]) {
+    if (value[key] != null && String(value[key]).trim()) metadata[key] = String(value[key]);
+  }
+  for (const key of [
+    "baselineRecordCount",
+    "baselineValue",
+    "forecastValue",
+    "difference",
+    "percentageDifference",
+  ]) {
+    if (value[key] === null) metadata[key] = null;
+    else if (Number.isFinite(Number(value[key]))) metadata[key] = Number(value[key]);
+  }
+  return metadata;
+};
+
+const withRecommendationContext = (recommendation, context) => ({
+  ...recommendation,
+  ...context,
+});
+
+const forecastFingerprint = (forecast) => createHash("sha256")
+  .update(JSON.stringify(forecast ?? null))
+  .digest("hex")
+  .slice(0, 16);
+
+const yearOfPeriod = (period) => {
+  const year = Number(String(period ?? "").slice(0, 4));
+  return Number.isInteger(year) ? year : null;
+};
+
+const targetEventsForContext = async (context, locations = []) => {
+  const targetYear = yearOfPeriod(context?.targetPeriod);
+  if (!targetYear) return [];
+  const events = await getRecommendationEventContext({
+    locations,
+    statuses: ["Scheduled"],
+    years: [targetYear],
+  });
+  const targetPeriod = String(context.targetPeriod);
+  return targetPeriod.length === 7
+    ? events.filter((event) => String(event.date).startsWith(targetPeriod))
+    : events;
+};
+
 const resolveOverallMonthlyTargetYear = async () => {
   try {
     const records = await getPurokPredictionData();
@@ -201,6 +312,8 @@ const normalizeRecommendationResult =
       summary,
 
       recommendations,
+
+      ...recommendationMetadata(result),
     };
 
     if (purok) {
@@ -261,7 +374,7 @@ const generateRecommendations = (prompt, validate) =>
 // ==========================================
 
 const generateOverallMonthlyRecommendationsUncached =
-  async () => {
+  async (forecast = null) => {
     const historical =
       await getOverallMonthlyHistory();
 
@@ -273,10 +386,14 @@ const generateOverallMonthlyRecommendationsUncached =
       return createEmptyRecommendation();
     }
 
+    const context = recommendationContext(historical, forecast, "monthly");
     const targetYear = await resolveOverallMonthlyTargetYear();
-    const events = await getRecommendationEventContext(
-      targetYear ? { years: [targetYear] } : { limit: 50 },
+    const historicalEvents = await getRecommendationEventContext(
+      targetYear
+        ? { occurredOnly: true, statuses: ["Scheduled"], years: [targetYear] }
+        : { limit: 50, occurredOnly: true, statuses: ["Scheduled"] },
     );
+    const targetEvents = await targetEventsForContext(context);
 
     const prompt = `
 You are an AI decision support assistant for a water utility administrator.
@@ -285,15 +402,26 @@ Historical monthly water consumption${targetYear ? ` for ${targetYear}` : ""}:
 
 ${JSON.stringify(historical)}
 
-Community events recorded in the same period (check the event date before linking it to a month):
+Computed monthly baseline and scheduled forecast context:
 
-${formatEventContext(events)}
+${JSON.stringify(context)}
 
-Generate only practical and actionable administrative recommendations based on the observed consumption trend.
+Completed community events recorded in the historical period:
+
+${formatEventContext(historicalEvents)}
+
+Scheduled community events in the forecast target period:
+
+${formatEventContext(targetEvents)}
+
+Generate only practical and actionable administrative recommendations for ${context.targetLabel ?? "the forecast target period"} based on the complete historical series, computed baseline, forecast, and relevant event context.
 
 Rules:
-- Base every recommendation primarily on the supplied historical consumption data.
-- Before finalizing the recommendation, check whether any listed community event falls in or near a month with a noticeable increase or decrease.
+- Use the complete supplied historical series; do not reduce the analysis to the baseline value alone.
+- Use the backend-computed baseline, forecast, difference, and percentage difference only as internal decision context.
+- Do not mention or expose the baseline, forecast value, numerical or percentage difference, comparison classification (including "negligible", "significant", "stable", "increase", or "decrease"), or calculation in the summary, title, or description.
+- Present only the practical administrative action and its operational purpose.
+- Before finalizing the recommendation, check whether a listed historical event aligns with a past change or a scheduled target-period event is relevant to planning.
 - You may mention a relevant event as possible context (for example, "coincided with <event title> on <date>") but do not assert that the event caused the change.
 - If no event aligns with the trend, ignore the events section.
 - Do not assume the exact cause of an increase or decrease.
@@ -325,8 +453,9 @@ Expected format:
         (value) => normalizeRecommendationResult(value),
       );
 
-    return normalizeRecommendationResult(
-      result
+    return withRecommendationContext(
+      normalizeRecommendationResult(result),
+      context,
     );
   };
 
@@ -335,7 +464,7 @@ Expected format:
 // ==========================================
 
 const generateOverallYearlyRecommendationsUncached =
-  async () => {
+  async (forecast = null) => {
     const historical =
       await getOverallYearlyHistory();
 
@@ -347,12 +476,16 @@ const generateOverallYearlyRecommendationsUncached =
       return createEmptyRecommendation();
     }
 
+    const context = recommendationContext(historical, forecast, "yearly");
     const historicalYears = historical
       .map((item) => Number(item.year))
       .filter(Number.isFinite);
-    const events = await getRecommendationEventContext(
-      historicalYears.length > 0 ? { years: historicalYears } : { limit: 50 },
+    const historicalEvents = await getRecommendationEventContext(
+      historicalYears.length > 0
+        ? { occurredOnly: true, statuses: ["Scheduled"], years: historicalYears }
+        : { limit: 50, occurredOnly: true, statuses: ["Scheduled"] },
     );
+    const targetEvents = await targetEventsForContext(context);
 
     const prompt = `
 You are an AI decision support assistant for a water utility administrator.
@@ -361,15 +494,26 @@ Historical yearly water consumption:
 
 ${JSON.stringify(historical)}
 
-Community events recorded in the same years (check the event date before linking it to a year):
+Computed yearly baseline and scheduled forecast context:
 
-${formatEventContext(events)}
+${JSON.stringify(context)}
 
-Generate only practical and actionable administrative recommendations based on the observed consumption trend.
+Completed community events recorded in the historical years:
+
+${formatEventContext(historicalEvents)}
+
+Scheduled community events in the forecast target year:
+
+${formatEventContext(targetEvents)}
+
+Generate only practical and actionable administrative recommendations for ${context.targetLabel ?? "the forecast target year"} based on the complete historical series, computed baseline, forecast, and relevant event context.
 
 Rules:
-- Base every recommendation primarily on the supplied historical consumption data.
-- Before finalizing the recommendation, check whether any listed community event falls in or near a year with a noticeable increase or decrease.
+- Use the complete supplied historical series; do not reduce the analysis to the baseline value alone.
+- Use the backend-computed baseline, forecast, difference, and percentage difference only as internal decision context.
+- Do not mention or expose the baseline, forecast value, numerical or percentage difference, comparison classification (including "negligible", "significant", "stable", "increase", or "decrease"), or calculation in the summary, title, or description.
+- Present only the practical administrative action and its operational purpose.
+- Before finalizing the recommendation, check whether a listed historical event aligns with a past change or a scheduled target-year event is relevant to planning.
 - You may mention a relevant event as possible context (for example, "coincided with <event title> on <date>") but do not assert that the event caused the change.
 - If no event aligns with the trend, ignore the events section.
 - Do not assume the exact cause of an increase or decrease.
@@ -401,8 +545,9 @@ Expected format:
         (value) => normalizeRecommendationResult(value),
       );
 
-    return normalizeRecommendationResult(
-      result
+    return withRecommendationContext(
+      normalizeRecommendationResult(result),
+      context,
     );
   };
 
@@ -598,7 +743,7 @@ Expected format:
 // ==========================================
 
 const generateAllPuroksMonthlyRecommendationsUncached =
-  async () => {
+  async (forecasts = []) => {
     const historical =
       await getAllPuroksMonthlyHistory();
 
@@ -616,10 +761,23 @@ const generateAllPuroksMonthlyRecommendationsUncached =
           (item) => item.purok
         )
         .filter(Boolean);
+    const forecastMap = new Map(
+      (Array.isArray(forecasts) ? forecasts : [])
+        .filter((item) => item?.purok)
+        .map((item) => [item.purok, item]),
+    );
+    const contextByPurok = Object.fromEntries(
+      historical.map((item) => [
+        item.purok,
+        recommendationContext(item.historical, forecastMap.get(item.purok), "monthly"),
+      ]),
+    );
     const eventYears = [...new Set(
       historical.map((item) => Number(item.latestYear)).filter(Number.isFinite),
     )];
-    const events = await getAllPuroksEventContext(eventYears);
+    const historicalEvents = await getAllPuroksEventContext(eventYears);
+    const firstContext = Object.values(contextByPurok)[0] ?? null;
+    const targetEvents = await targetEventsForContext(firstContext);
 
     const prompt = `
 You are an AI decision support assistant for a water utility administrator.
@@ -628,14 +786,25 @@ Historical monthly water consumption for every purok:
 
 ${JSON.stringify(historical)}
 
-Completed community events in the same period, with their Purok coverage:
+Computed monthly baseline and scheduled forecast context for every purok:
 
-${formatEventsByPurok(events, puroks)}
+${JSON.stringify(contextByPurok)}
 
-Generate only practical and actionable administrative recommendations for every purok based on the observed consumption trends.
+Completed community events in the historical period, with their Purok coverage:
+
+${formatEventsByPurok(historicalEvents, puroks)}
+
+Scheduled community events in the forecast target period, with their Purok coverage:
+
+${formatEventsByPurok(targetEvents, puroks)}
+
+Generate only practical and actionable administrative recommendations for every purok for ${firstContext?.targetLabel ?? "the forecast target period"} based on its complete historical series, computed baseline, forecast, and relevant event context.
 
 Rules:
-- Base every recommendation only on the supplied historical data.
+- Use each purok's complete supplied historical series; do not reduce the analysis to the baseline value alone.
+- Use each purok's backend-computed baseline, forecast, difference, and percentage difference only as internal decision context.
+- Do not mention or expose the baseline, forecast value, numerical or percentage difference, comparison classification (including "negligible", "significant", "stable", "increase", or "decrease"), or calculation in any summary, title, or description.
+- Present only the practical administrative action and its operational purpose.
 - Return exactly one result for every supplied purok.
 - Preserve every purok name exactly.
 - For each purok, consider only events whose location matches that purok or is All Puroks.
@@ -674,7 +843,8 @@ Expected format:
         (value) => normalizeRecommendationList(value, puroks),
       );
 
-    return normalizeRecommendationList(result, puroks);
+    return normalizeRecommendationList(result, puroks).map((item) =>
+      withRecommendationContext(item, contextByPurok[item.purok] ?? {}));
   };
 
 // ==========================================
@@ -682,7 +852,7 @@ Expected format:
 // ==========================================
 
 const generateAllPuroksYearlyRecommendationsUncached =
-  async () => {
+  async (forecasts = []) => {
     const historical =
       await getAllPuroksYearlyHistory();
 
@@ -700,13 +870,26 @@ const generateAllPuroksYearlyRecommendationsUncached =
           (item) => item.purok
         )
         .filter(Boolean);
+    const forecastMap = new Map(
+      (Array.isArray(forecasts) ? forecasts : [])
+        .filter((item) => item?.purok)
+        .map((item) => [item.purok, item]),
+    );
+    const contextByPurok = Object.fromEntries(
+      historical.map((item) => [
+        item.purok,
+        recommendationContext(item.historical, forecastMap.get(item.purok), "yearly"),
+      ]),
+    );
     const eventYears = [...new Set(
       historical
         .flatMap((item) => item.historical ?? [])
         .map((item) => Number(item.year))
         .filter(Number.isFinite),
     )];
-    const events = await getAllPuroksEventContext(eventYears);
+    const historicalEvents = await getAllPuroksEventContext(eventYears);
+    const firstContext = Object.values(contextByPurok)[0] ?? null;
+    const targetEvents = await targetEventsForContext(firstContext);
 
     const prompt = `
 You are an AI decision support assistant for a water utility administrator.
@@ -715,14 +898,25 @@ Historical yearly water consumption for every purok:
 
 ${JSON.stringify(historical)}
 
-Completed community events in the same years, with their Purok coverage:
+Computed yearly baseline and scheduled forecast context for every purok:
 
-${formatEventsByPurok(events, puroks)}
+${JSON.stringify(contextByPurok)}
 
-Generate only practical and actionable administrative recommendations for every purok based on the observed consumption trends.
+Completed community events in the historical years, with their Purok coverage:
+
+${formatEventsByPurok(historicalEvents, puroks)}
+
+Scheduled community events in the forecast target year, with their Purok coverage:
+
+${formatEventsByPurok(targetEvents, puroks)}
+
+Generate only practical and actionable administrative recommendations for every purok for ${firstContext?.targetLabel ?? "the forecast target year"} based on its complete historical series, computed baseline, forecast, and relevant event context.
 
 Rules:
-- Base every recommendation only on the supplied historical data.
+- Use each purok's complete supplied historical series; do not reduce the analysis to the baseline value alone.
+- Use each purok's backend-computed baseline, forecast, difference, and percentage difference only as internal decision context.
+- Do not mention or expose the baseline, forecast value, numerical or percentage difference, comparison classification (including "negligible", "significant", "stable", "increase", or "decrease"), or calculation in any summary, title, or description.
+- Present only the practical administrative action and its operational purpose.
 - Return exactly one result for every supplied purok.
 - Preserve every purok name exactly.
 - For each purok, consider only events whose location matches that purok or is All Puroks.
@@ -761,14 +955,19 @@ Expected format:
         (value) => normalizeRecommendationList(value, puroks),
       );
 
-    return normalizeRecommendationList(result, puroks);
+    return normalizeRecommendationList(result, puroks).map((item) =>
+      withRecommendationContext(item, contextByPurok[item.purok] ?? {}));
   };
 
 const getOrGenerateRecommendations = async (
-  { cacheKey, period, purok = null, scope },
+  { cacheKey, forecast = null, period, purok = null, scope },
   generator,
 ) => {
-  const sourceVersion = await getConsumptionSourceVersion();
+  const baseSourceVersion = await getConsumptionSourceVersion();
+  const sourceVersion = {
+    ...baseSourceVersion,
+    signature: `recommendation-v3:${baseSourceVersion.signature}:forecast:${forecastFingerprint(forecast)}`,
+  };
   const storedRecommendation = await getStoredRecommendation(
     cacheKey,
     sourceVersion.signature,
@@ -810,24 +1009,26 @@ const getOrGenerateRecommendations = async (
   }
 };
 
-export const generateOverallMonthlyRecommendations = async () =>
+export const generateOverallMonthlyRecommendations = async (forecast = null) =>
   getOrGenerateRecommendations(
     {
       cacheKey: "overall:monthly",
+      forecast,
       period: "monthly",
       scope: "overall",
     },
-    generateOverallMonthlyRecommendationsUncached,
+    () => generateOverallMonthlyRecommendationsUncached(forecast),
   );
 
-export const generateOverallYearlyRecommendations = async () =>
+export const generateOverallYearlyRecommendations = async (forecast = null) =>
   getOrGenerateRecommendations(
     {
       cacheKey: "overall:yearly",
+      forecast,
       period: "yearly",
       scope: "overall",
     },
-    generateOverallYearlyRecommendationsUncached,
+    () => generateOverallYearlyRecommendationsUncached(forecast),
   );
 
 export const generatePerPurokMonthlyRecommendations = async (purok) =>
@@ -852,24 +1053,26 @@ export const generatePerPurokYearlyRecommendations = async (purok) =>
     () => generatePerPurokYearlyRecommendationsUncached(purok),
   );
 
-export const generateAllPuroksMonthlyRecommendations = async () =>
+export const generateAllPuroksMonthlyRecommendations = async (forecasts = []) =>
   getOrGenerateRecommendations(
     {
       cacheKey: "all-puroks:monthly",
+      forecast: forecasts,
       period: "monthly",
       scope: "all-puroks",
     },
-    generateAllPuroksMonthlyRecommendationsUncached,
+    () => generateAllPuroksMonthlyRecommendationsUncached(forecasts),
   );
 
-export const generateAllPuroksYearlyRecommendations = async () =>
+export const generateAllPuroksYearlyRecommendations = async (forecasts = []) =>
   getOrGenerateRecommendations(
     {
       cacheKey: "all-puroks:yearly",
+      forecast: forecasts,
       period: "yearly",
       scope: "all-puroks",
     },
-    generateAllPuroksYearlyRecommendationsUncached,
+    () => generateAllPuroksYearlyRecommendationsUncached(forecasts),
   );
 
 // ==========================================
@@ -877,13 +1080,21 @@ export const generateAllPuroksYearlyRecommendations = async () =>
 // ==========================================
 
 export const generateAllRecommendationsService =
-  async () => {
+  async (predictions = {}) => {
     // Run scheduled Gemini work sequentially to avoid bursts against the
     // free-tier API quota. Cache hits do not call Gemini.
-    const overallMonthly = await generateOverallMonthlyRecommendations();
-    const overallYearly = await generateOverallYearlyRecommendations();
-    const allPuroksMonthly = await generateAllPuroksMonthlyRecommendations();
-    const allPuroksYearly = await generateAllPuroksYearlyRecommendations();
+    const overallMonthly = await generateOverallMonthlyRecommendations(
+      predictions.overallMonthly,
+    );
+    const overallYearly = await generateOverallYearlyRecommendations(
+      predictions.overallYearly,
+    );
+    const allPuroksMonthly = await generateAllPuroksMonthlyRecommendations(
+      predictions.allPuroksMonthly,
+    );
+    const allPuroksYearly = await generateAllPuroksYearlyRecommendations(
+      predictions.allPuroksYearly,
+    );
 
     return {
       overallMonthly,
