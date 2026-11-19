@@ -66,6 +66,25 @@ export async function getLatestStoredPrediction(cacheKey) {
   return data?.result_payload ?? null;
 }
 
+export async function getLatestPredictionGeneratedAt() {
+  const { data, error } = await supabase
+    .from("ai_consumption_cache")
+    .select("generated_at")
+    .eq("result_type", "prediction")
+    .not("generated_at", "is", null)
+    .order("generated_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error) {
+    throw predictionError(
+      `Failed to retrieve the latest prediction generation time: ${error.message}`,
+    );
+  }
+
+  return data?.generated_at ?? null;
+}
+
 export async function getStoredPrediction(cacheKey, sourceSignature) {
   const { data, error } = await supabase
     .from("ai_consumption_cache")

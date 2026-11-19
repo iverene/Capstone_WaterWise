@@ -13,6 +13,7 @@ import { getRecommendationEventContext } from "../models/eventModels.js";
 import { eventAppliesToPurok } from "../utils/eventPolicy.js";
 import { getConsumptionSourceVersion } from "../models/predictionModels.js";
 import {
+  getLatestRecommendationGeneratedAt,
   getLatestStoredRecommendation,
   getStoredRecommendation,
   storeRecommendation,
@@ -929,3 +930,7 @@ export const readAllRecommendationsService = async () => {
     allPuroksYearly: Array.isArray(allPuroksYearly) ? allPuroksYearly : [],
   };
 };
+
+export const readRecommendationGeneratedAt = async () => ({
+  generatedAt: await getLatestRecommendationGeneratedAt(),
+});

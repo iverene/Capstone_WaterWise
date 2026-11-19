@@ -6,6 +6,7 @@ import {
   getOverallYearlyPrediction,
   getPerPurokMonthlyPrediction,
   getPerPurokYearlyPrediction,
+  getPredictionGeneratedAt,
 } from "../controllers/predictionController.js";
 import {
   authenticate,
@@ -15,6 +16,7 @@ import {
 const router = express.Router();
 
 router.use(authenticate, authorizeRoles("admin"));
+router.get("/generated-at", getPredictionGeneratedAt);
 router.get("/monthly/overall", getOverallMonthlyPrediction);
 router.get("/yearly/overall", getOverallYearlyPrediction);
 router.get("/monthly/all-puroks", getAllPuroksMonthlyPrediction);

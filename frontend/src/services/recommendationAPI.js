@@ -1,5 +1,10 @@
 import apiClient from "./apiClient";
 
+export const fetchRecommendationGeneratedAt = async (options) => {
+  const response = await apiClient.get("/recommendation/generated-at", options);
+  return response.data;
+};
+
 //Overall Recommendation API
 
 //Get Overall Monthly Recommendations

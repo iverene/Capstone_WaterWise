@@ -8,6 +8,7 @@ import {
   getAllPuroksMonthlyRecommendations,
   getAllPuroksYearlyRecommendations,
   getAllRecommendations,
+  getRecommendationGeneratedAt,
 } from "../controllers/recommendationControllers.js";
 import {
   authenticate,
@@ -17,6 +18,8 @@ import {
 const router = express.Router();
 
 router.use(authenticate, authorizeRoles("admin"));
+
+router.get("/generated-at", getRecommendationGeneratedAt);
 
 // Overall
 

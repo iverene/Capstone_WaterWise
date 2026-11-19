@@ -10,12 +10,13 @@ import MonthlyConsumptionTrend from "../components/MonthlyConsumptionTrend";
 import YearlyConsumptionTrend from "../components/YearlyConsumptionTrend";
 import PerPurokConsumptionTrend from "../components/PerPurokConsumptionTrend";
 import RecommendationSection from "../components/RecommendationSection";
-import { fetchMonthlyHistory, fetchYearlyHistory } from "../services/consumptionAPI";
+import { fetchMonthlyHistory, fetchPredictionGeneratedAt, fetchYearlyHistory } from "../services/consumptionAPI";
 import { getMonthlyBaselineStatus, getYearlyBaselineStatus } from "../utils/baselineStatus";
 import { hasDismissedAnalyticsBaselineWarning, markAnalyticsBaselineWarningDismissed } from "../utils/analyticsBaselineToastSession";
 import { useToast } from "../components/Toast";
 import PageHeader from "../components/PageHeader";
 import AiStatusNotice from "../components/AiStatusNotice";
+import { formatAnalyticsGeneratedAt } from "../utils/analyticsGeneratedAt";
 
 const TABS = [
   {
@@ -41,6 +42,7 @@ export default function AnalyticsDashboard() {
   const toast = useToast();
   const predictiveToastId = useRef(null);
   const [refreshRevision, setRefreshRevision] = useState(0);
+  const [predictionGeneratedAt, setPredictionGeneratedAt] = useState(null);
 
   useEffect(() => {
     if (activeTab === "descriptive") return undefined;
@@ -52,6 +54,21 @@ export default function AnalyticsDashboard() {
     window.addEventListener("waterwise:targeted-refresh", handleTargetedRefresh);
     return () => window.removeEventListener("waterwise:targeted-refresh", handleTargetedRefresh);
   }, [activeTab]);
+  useEffect(() => {
+    if (activeTab !== "prediction") return undefined;
+    let active = true;
+    fetchPredictionGeneratedAt()
+      .then((response) => {
+        if (!active) return;
+        setPredictionGeneratedAt(response?.data?.generatedAt ?? response?.generatedAt ?? null);
+      })
+      .catch(() => {
+        if (active) setPredictionGeneratedAt(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTab, refreshRevision]);
   useEffect(() => {
     if (activeTab !== "prediction") return undefined;
     let active = true;
@@ -180,6 +197,9 @@ export default function AnalyticsDashboard() {
               <p className="font-bold">Use forecasts as planning estimates</p>
               <p className="mt-1 leading-6 text-sky-800">
                 Predictions are based on recorded consumption history and update automatically every day at 12:00 AM, 12:00 PM, and 4:00 PM. New readings wait for the next scheduled analysis. Confirm unusual results against recent readings and field conditions before allocating resources.
+                <span className="mt-1 block font-semibold">
+                  Forecast generated: {formatAnalyticsGeneratedAt(predictionGeneratedAt)}.
+                </span>
               </p>
             </div>
           </div>

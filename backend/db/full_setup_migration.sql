@@ -195,8 +195,9 @@ DROP TRIGGER IF EXISTS trg_consumer_account_identity ON consumers;
 CREATE TRIGGER trg_consumer_account_identity BEFORE INSERT OR UPDATE OF username, email, first_name, middle_name, last_name ON consumers
 FOR EACH ROW EXECUTE FUNCTION enforce_global_account_identity();
 
--- Keep newly added/changed resident names alphabetic without rewriting or
--- blocking legacy names that already contain digits and remain unchanged.
+-- Keep first and middle names alphabetic. A last name may include one
+-- optional positive whole-number suffix for a separate service account owned
+-- by the same resident (for example, "Hernandez 2").
 CREATE OR REPLACE FUNCTION enforce_consumer_name_letters()
 RETURNS TRIGGER AS $$
 DECLARE
@@ -209,8 +210,13 @@ BEGIN
            (name_field = 'middle_name' AND NEW.middle_name IS DISTINCT FROM OLD.middle_name) OR
            (name_field = 'last_name' AND NEW.last_name IS DISTINCT FROM OLD.last_name) THEN
             name_value := regexp_replace(btrim(COALESCE(to_jsonb(NEW)->>name_field, '')), '\s+', ' ', 'g');
-            IF name_value <> '' AND name_value !~ '^[[:alpha:]]+([ ''’‐-][[:alpha:]]+)*$' THEN
-                RAISE EXCEPTION 'Names may contain letters, spaces, hyphens, and apostrophes only.'
+            IF name_field = 'last_name' THEN
+                IF name_value <> '' AND name_value !~ '^[[:alpha:]]+([ ''’‐-][[:alpha:]]+)*( [1-9][0-9]*)?$' THEN
+                    RAISE EXCEPTION 'Last name may contain letters, spaces, hyphens, apostrophes, and an optional positive number at the end.'
+                        USING ERRCODE = '23514';
+                END IF;
+            ELSIF name_value <> '' AND name_value !~ '^[[:alpha:]]+([ ''’‐-][[:alpha:]]+)*$' THEN
+                RAISE EXCEPTION 'First and middle names may contain letters, spaces, hyphens, and apostrophes only.'
                     USING ERRCODE = '23514';
             END IF;
         END IF;

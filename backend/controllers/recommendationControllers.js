@@ -6,6 +6,7 @@ import {
   readAllPuroksMonthlyRecommendations,
   readAllPuroksYearlyRecommendations,
   readAllRecommendationsService,
+  readRecommendationGeneratedAt,
 } from "../services/recommendationServices.js";
 
 // ==========================================
@@ -58,6 +59,14 @@ const getValidatedPurok = (
   }
 
   return purok;
+};
+
+export const getRecommendationGeneratedAt = async (req, res) => {
+  try {
+    return sendSuccess(res, await readRecommendationGeneratedAt());
+  } catch (error) {
+    return sendError(res, error);
+  }
 };
 
 // ==========================================

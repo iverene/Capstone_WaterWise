@@ -21,6 +21,13 @@ function splitLegacyFullName(fullName) {
   if (parts.length === 0) return { firstName: "", middleName: "", lastName: "" };
   if (parts.length === 1) return { firstName: parts[0], middleName: "", lastName: "" };
   if (parts.length === 2) return { firstName: parts[0], middleName: "", lastName: parts[1] };
+  if (/^[1-9]\d*$/.test(parts.at(-1))) {
+    return {
+      firstName: parts[0],
+      middleName: parts.slice(1, -2).join(" "),
+      lastName: `${parts.at(-2)} ${parts.at(-1)}`,
+    };
+  }
   return { firstName: parts[0], middleName: parts.slice(1, -1).join(" "), lastName: parts[parts.length - 1] };
 }
 

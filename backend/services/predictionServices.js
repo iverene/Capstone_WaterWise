@@ -9,6 +9,7 @@ import {
 } from "./consumptionServices.js";
 import {
   getConsumptionSourceVersion,
+  getLatestPredictionGeneratedAt,
   getLatestStoredPrediction,
   getStoredPrediction,
   storePrediction,
@@ -303,3 +304,7 @@ export const readAllPuroksMonthlyPrediction = () =>
 
 export const readAllPuroksYearlyPrediction = () =>
   readStoredPrediction("all-puroks:yearly", { scope: "all-puroks" });
+
+export const readPredictionGeneratedAt = async () => ({
+  generatedAt: await getLatestPredictionGeneratedAt(),
+});
