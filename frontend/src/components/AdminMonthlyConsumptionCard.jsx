@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Droplets } from "lucide-react";
 import { fetchOverallMonthlyPrediction } from "../services/consumptionAPI";
 import AnalyticsMetricCard from "./AnalyticsMetricCard";
+import { formatYearMonth } from "../utils/chartPeriod";
 
 export default function AdminMonthlyConsumptionCard({ compact = false }) {
   const [prediction, setPrediction] = useState(null);
@@ -22,7 +23,13 @@ export default function AdminMonthlyConsumptionCard({ compact = false }) {
         data?.forecast ??
         data?.value;
       const period =
-        data?.predictionMonth ?? data?.prediction_month ?? data?.month ?? data?.period ?? "";
+        data?.targetLabel ||
+        formatYearMonth(data?.targetPeriod) ||
+        data?.predictionMonth ||
+        data?.prediction_month ||
+        data?.month ||
+        data?.period ||
+        "";
       const numericValue = Number(predictedValue);
       const hasPrediction = predictedValue !== null && predictedValue !== undefined && predictedValue !== "";
       setPrediction(hasPrediction && Number.isFinite(numericValue) ? numericValue : null);

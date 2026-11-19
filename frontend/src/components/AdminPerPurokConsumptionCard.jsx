@@ -14,6 +14,7 @@ import {
 } from "../services/consumptionAPI";
 import ChartTooltip from "./ChartTooltip";
 import LoadingSkeleton from "./LoadingSkeleton";
+import { formatYearMonth } from "../utils/chartPeriod";
 
 const DEFAULT_PUROKS = Array.from({ length: 6 }, (_, index) => `Purok ${index + 1}`);
 
@@ -70,6 +71,11 @@ export default function AdminPerPurokConsumptionCard() {
     [puroks],
   );
   const hasForecast = forecastRecords.some((record) => record.value !== null);
+  const monthlyTarget = useMemo(() => {
+    if (period !== "Monthly") return "";
+    const record = puroks.find((item) => item?.targetPeriod || item?.targetLabel);
+    return record?.targetLabel || formatYearMonth(record?.targetPeriod) || "";
+  }, [period, puroks]);
 
   return (
     <section
@@ -77,9 +83,16 @@ export default function AdminPerPurokConsumptionCard() {
       data-testid="purok-consumption-card"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h3 className="min-w-0 flex-1 text-[15px] font-extrabold leading-snug tracking-tight text-navy-900 line-clamp-2">
-          Predicted Consumption by Purok
-        </h3>
+        <div className="min-w-0 flex-1">
+          <h3 className="text-[15px] font-extrabold leading-snug tracking-tight text-navy-900 line-clamp-2">
+            Predicted Consumption by Purok
+          </h3>
+          {monthlyTarget && (
+            <p className="mt-1 text-xs font-semibold text-slate-500">
+              Forecast for {monthlyTarget}
+            </p>
+          )}
+        </div>
         <div className="flex shrink-0 items-center gap-2">
           <div
             aria-label="Purok forecast period"

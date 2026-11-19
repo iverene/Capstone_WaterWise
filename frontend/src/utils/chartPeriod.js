@@ -141,6 +141,33 @@ export function monthBuckets({ count = 12, year = null } = {}) {
   });
 }
 
+/** Calendar buckets immediately before a YYYY-MM target period. */
+export function monthBucketsBefore(targetPeriod, count = 6) {
+  const target = parseYearMonth(targetPeriod, null);
+  if (!target || !Number.isInteger(target.year)) return [];
+  return Array.from({ length: count }, (_, offset) => {
+    const date = new Date(Date.UTC(
+      target.year,
+      target.monthIndex - count + offset,
+      1,
+    ));
+    const year = date.getUTCFullYear();
+    const monthIndex = date.getUTCMonth();
+    return {
+      key: `${year}-${String(monthIndex + 1).padStart(2, "0")}`,
+      label: MONTH_LABELS[monthIndex],
+      monthIndex,
+      year,
+    };
+  });
+}
+
+export function formatYearMonth(value) {
+  const parsed = parseYearMonth(value, null);
+  if (!parsed || !Number.isInteger(parsed.year)) return String(value ?? "");
+  return `${MONTH_LABELS[parsed.monthIndex]} ${parsed.year}`;
+}
+
 /** Trailing calendar years ending with the current Manila year. */
 export function yearBuckets(count) {
   const { year } = manilaCalendar();
