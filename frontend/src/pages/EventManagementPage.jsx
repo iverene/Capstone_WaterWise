@@ -324,12 +324,10 @@ export default function EventManagementPage() {
   const yearOptions = useMemo(() => {
     const eventYears = events
       .map((event) => Number(String(event.date ?? "").slice(0, 4)))
-      .filter(Number.isInteger);
-    const currentYear = today.getFullYear();
-    const firstYear = Math.min(currentYear - 10, currentMonth.getFullYear(), ...eventYears);
-    const lastYear = Math.max(currentYear + 10, currentMonth.getFullYear(), ...eventYears);
-    return Array.from({ length: lastYear - firstYear + 1 }, (_, index) => firstYear + index);
-  }, [currentMonth, events, today]);
+      .filter((year) => Number.isInteger(year) && year >= 1000 && year <= 9999);
+    return [...new Set([...eventYears, currentMonth.getFullYear()])]
+      .sort((first, second) => second - first);
+  }, [currentMonth, events]);
 
   const openCreateDialog = (date = selectedDate) => {
     const allowedDate = date && date >= todayKey ? date : todayKey;
