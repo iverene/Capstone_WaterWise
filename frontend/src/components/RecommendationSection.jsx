@@ -37,15 +37,17 @@ function RecommendationDetails({ recommendation, summary }) {
     );
   }
   return (
-    <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4">
-      <h5 className="flex items-center gap-2 text-sm font-bold text-emerald-900">
-        <Lightbulb aria-hidden="true" className="h-4 w-4 shrink-0" />
-        {action.title || "Recommended action"}
-      </h5>
-      <p className="mt-1 text-sm leading-6 text-emerald-800">
-        {action.description}
-      </p>
-    </div>
+    <>
+      <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+        <h5 className="flex items-center gap-2 text-sm font-bold text-emerald-900">
+          <Lightbulb aria-hidden="true" className="h-4 w-4 shrink-0" />
+          {action.title || "Recommended action"}
+        </h5>
+        <p className="mt-1 text-sm leading-6 text-emerald-800">
+          {action.description}
+        </p>
+      </div>
+    </>
   );
 }
 

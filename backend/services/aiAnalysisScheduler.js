@@ -39,7 +39,9 @@ export async function runScheduledAiAnalysis() {
 
   scheduledAnalysisInFlight = trackAiAnalysisRun(async () => {
     const predictionResults = await generateAllPredictionsService();
-    const recommendationResults = await generateAllRecommendationsService();
+    const recommendationResults = await generateAllRecommendationsService(
+      predictionResults,
+    );
     // Scheduler writes bypass the HTTP mutation middleware, so publish one
     // event after the complete batch. Open Analytics pages then clear their
     // GET cache and apply the existing three-second debounced refresh.
