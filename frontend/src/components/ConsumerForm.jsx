@@ -21,6 +21,13 @@ function splitLegacyFullName(fullName) {
   if (parts.length === 0) return { firstName: "", middleName: "", lastName: "" };
   if (parts.length === 1) return { firstName: parts[0], middleName: "", lastName: "" };
   if (parts.length === 2) return { firstName: parts[0], middleName: "", lastName: parts[1] };
+  if (/^[1-9]\d*$/.test(parts.at(-1))) {
+    return {
+      firstName: parts[0],
+      middleName: parts.slice(1, -2).join(" "),
+      lastName: `${parts.at(-2)} ${parts.at(-1)}`,
+    };
+  }
   return { firstName: parts[0], middleName: parts.slice(1, -1).join(" "), lastName: parts[parts.length - 1] };
 }
 
@@ -58,8 +65,14 @@ function isValidContactNumber(contactNumber) {
   return /^09\d{9}$/.test(digitsOnly);
 }
 
-function isValidName(value) {
+function isValidPersonalName(value) {
   return /^[\p{L}\p{M}]+(?:[ '\u2019-][\p{L}\p{M}]+)*$/u.test(String(value ?? "").trim());
+}
+
+function isValidLastName(value) {
+  return /^[\p{L}\p{M}]+(?:[ '\u2019-][\p{L}\p{M}]+)*(?: [1-9]\d*)?$/u.test(
+    String(value ?? "").trim(),
+  );
 }
 
 function ConsumerForm({ allowPasswordChange = false, embedded = false, registrationDesign = false, onSubmit = () => {}, requirePassword = false, initialData = null, onDirtyChange, onCancel }) {
@@ -115,8 +128,13 @@ function ConsumerForm({ allowPasswordChange = false, embedded = false, registrat
       const value = String(consumer[field] ?? "").trim();
       const existingValue = String(baseline[field] ?? "").trim();
       // Keep legacy names containing digits editable when left unchanged.
-      if (value && !isValidName(value) && (!initialData || value !== existingValue)) {
-        validationErrors[field] = "Use letters only";
+      const valid = field === "lastName"
+        ? isValidLastName(value)
+        : isValidPersonalName(value);
+      if (value && !valid && (!initialData || value !== existingValue)) {
+        validationErrors[field] = field === "lastName"
+          ? "Use letters with an optional positive number at the end"
+          : "Use letters only";
       }
     }
     if (!String(consumer.accountName ?? "").trim()) {

@@ -86,6 +86,11 @@ export const fetchOverallConsumptionHistory =
 
 //Forecast API
 
+export const fetchPredictionGeneratedAt = async () => {
+  const response = await consumptionAPI.get("/prediction/generated-at");
+  return response.data;
+};
+
 //Get Overall Monthly Forecast
 export const fetchOverallMonthlyPrediction = async () => {
   const response = await consumptionAPI.get(

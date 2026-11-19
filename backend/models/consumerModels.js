@@ -57,6 +57,13 @@ const splitLegacyFullName = (fullName) => {
   if (parts.length === 0) return { firstName: "", middleName: "", lastName: "" };
   if (parts.length === 1) return { firstName: parts[0], middleName: "", lastName: "" };
   if (parts.length === 2) return { firstName: parts[0], middleName: "", lastName: parts[1] };
+  if (/^[1-9]\d*$/.test(parts.at(-1))) {
+    return {
+      firstName: parts[0],
+      middleName: parts.slice(1, -2).join(" "),
+      lastName: `${parts.at(-2)} ${parts.at(-1)}`,
+    };
+  }
   return {
     firstName: parts[0],
     middleName: parts.slice(1, -1).join(" "),
@@ -79,6 +86,9 @@ const resolveNameParts = (firstName, middleName, lastName, legacyFullName) => {
 
 const isValidNamePart = (value) =>
   value === "" || /^[\p{L}\p{M}]+(?:[ '\u2019-][\p{L}\p{M}]+)*$/u.test(value.trim());
+
+const isValidLastNamePart = (value) =>
+  /^[\p{L}\p{M}]+(?:[ '\u2019-][\p{L}\p{M}]+)*(?: [1-9]\d*)?$/u.test(value.trim());
 
 const validateConsumer = (username, password, nameParts, email, contactNumber, purokNo) => {
   const { firstName, middleName, lastName } = nameParts ?? {};
@@ -108,8 +118,12 @@ const validateConsumer = (username, password, nameParts, email, contactNumber, p
     throw createError("Middle name must be a text value.");
   }
 
-  if (![firstName, middleName ?? "", lastName].every(isValidNamePart)) {
-    throw createError("Names may contain letters, spaces, hyphens, and apostrophes only.");
+  if (![firstName, middleName ?? ""].every(isValidNamePart)) {
+    throw createError("First and middle names may contain letters, spaces, hyphens, and apostrophes only.");
+  }
+
+  if (!isValidLastNamePart(lastName)) {
+    throw createError("Last name may contain letters, spaces, hyphens, apostrophes, and an optional positive number at the end.");
   }
 
   if (!validator.isEmail(email.trim())) {
@@ -306,8 +320,13 @@ export const updateConsumer = async (id, updates = {}) => {
       lastName: normalizeNamePart(current.last_name ?? ""),
     };
     for (const field of ["firstName", "middleName", "lastName"]) {
-      if (normalizedNames[field] !== currentNames[field] && !isValidNamePart(normalizedNames[field])) {
-        throw createError("Names may contain letters, spaces, hyphens, and apostrophes only.");
+      const valid = field === "lastName"
+        ? isValidLastNamePart(normalizedNames[field])
+        : isValidNamePart(normalizedNames[field]);
+      if (normalizedNames[field] !== currentNames[field] && !valid) {
+        throw createError(field === "lastName"
+          ? "Last name may contain letters, spaces, hyphens, apostrophes, and an optional positive number at the end."
+          : "First and middle names may contain letters, spaces, hyphens, and apostrophes only.");
       }
     }
     updateData.first_name = normalizedNames.firstName;

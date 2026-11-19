@@ -5,6 +5,7 @@ import {
   readOverallYearlyPrediction,
   readPerPurokMonthlyPrediction,
   readPerPurokYearlyPrediction,
+  readPredictionGeneratedAt,
 } from "../services/predictionServices.js";
 
 const sendPrediction = async (res, service, errorLabel, fallbackMessage) => {
@@ -30,6 +31,14 @@ const requirePurok = (req, res) => {
   }
   return purok;
 };
+
+export const getPredictionGeneratedAt = async (req, res) =>
+  sendPrediction(
+    res,
+    readPredictionGeneratedAt,
+    "Prediction generation time retrieval error",
+    "Failed to retrieve the latest prediction generation time.",
+  );
 
 export const getOverallMonthlyPrediction = async (req, res) =>
   sendPrediction(

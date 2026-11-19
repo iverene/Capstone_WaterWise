@@ -13,11 +13,12 @@ import {
   fetchMonthlyHistory,
   fetchYearlyHistory,
 } from "../services/consumptionAPI";
-import { fetchAllRecommendations } from "../services/recommendationAPI";
+import { fetchAllRecommendations, fetchRecommendationGeneratedAt } from "../services/recommendationAPI";
 import { getMonthlyBaselineStatus, getYearlyBaselineStatus } from "../utils/baselineStatus";
 import { hasDismissedAnalyticsBaselineWarning, markAnalyticsBaselineWarningDismissed } from "../utils/analyticsBaselineToastSession";
 import { useToast } from "./Toast";
 import LoadingSkeleton from "./LoadingSkeleton";
+import { formatAnalyticsGeneratedAt } from "../utils/analyticsGeneratedAt";
 
 const EMPTY_RECOMMENDATIONS = {
   overallMonthly: null,
@@ -168,6 +169,7 @@ export default function RecommendationSection() {
   const baselineToastId = useRef(null);
   const baselineToastMessage = useRef(null);
   const [expandedPurok, setExpandedPurok] = useState(null);
+  const [recommendationGeneratedAt, setRecommendationGeneratedAt] = useState(null);
 
   const loadRecommendations = useCallback(async (signal) => {
     setLoading(true);
@@ -181,6 +183,7 @@ export default function RecommendationSection() {
         yearlyHistoryResponse,
         overallMonthlyResponse,
         overallYearlyResponse,
+        generationResponse,
       ] = await Promise.all([
         fetchAllRecommendations({ signal }),
         fetchConsumptionRanking({ signal }).catch(() => null),
@@ -188,11 +191,15 @@ export default function RecommendationSection() {
         fetchAllPuroksYearlyHistory().catch(() => null),
         fetchMonthlyHistory().catch(() => null),
         fetchYearlyHistory().catch(() => null),
+        fetchRecommendationGeneratedAt({ signal }).catch(() => null),
       ]);
       setRecommendations({
         ...EMPTY_RECOMMENDATIONS,
         ...(recommendationResponse?.data ?? {}),
       });
+      setRecommendationGeneratedAt(
+        generationResponse?.data?.generatedAt ?? generationResponse?.generatedAt ?? null,
+      );
       const rankingData = rankingResponse?.data?.ranking ?? rankingResponse?.data ?? rankingResponse ?? [];
       setRankEntries(
         Array.isArray(rankingData)
@@ -221,6 +228,7 @@ export default function RecommendationSection() {
         setRecommendations(EMPTY_RECOMMENDATIONS);
         setRankEntries([]);
         setPeriodConsumption({ monthly: {}, yearly: {} });
+        setRecommendationGeneratedAt(null);
         setErrorMessage(
           error.response?.data?.message ??
             "Unable to load recommendations.",
@@ -341,6 +349,9 @@ export default function RecommendationSection() {
           <p className="font-bold">Human review required</p>
           <p className="mt-1 leading-6 text-emerald-800">
             Recommendations update automatically every day at 12:00 AM, 12:00 PM, and 4:00 PM. New readings wait for the next scheduled analysis, and recommendations never automatically change service operations.
+            <span className="mt-1 block font-semibold">
+              Recommendations generated: {formatAnalyticsGeneratedAt(recommendationGeneratedAt)}.
+            </span>
           </p>
         </div>
       </div>

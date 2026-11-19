@@ -41,6 +41,25 @@ export async function getLatestStoredRecommendation(cacheKey) {
   return data?.result_payload ?? null;
 }
 
+export async function getLatestRecommendationGeneratedAt() {
+  const { data, error } = await supabase
+    .from("ai_consumption_cache")
+    .select("generated_at")
+    .eq("result_type", "recommendation")
+    .not("generated_at", "is", null)
+    .order("generated_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error) {
+    throw recommendationCacheError(
+      `Failed to retrieve the latest recommendation generation time: ${error.message}`,
+    );
+  }
+
+  return data?.generated_at ?? null;
+}
+
 export async function storeRecommendation({
   cacheKey,
   period,
