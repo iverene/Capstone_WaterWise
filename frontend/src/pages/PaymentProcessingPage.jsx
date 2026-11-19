@@ -319,12 +319,12 @@ export default function PaymentProcessingPage() {
 
       <div
         aria-label="Outstanding payment list controls"
-        className="flex flex-col gap-3 sm:flex-row sm:items-center"
+        className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center xl:flex-nowrap"
         role="search"
       >
         <Search
           ariaLabel="Search residents by name"
-          className="flex-1"
+          className="w-full sm:basis-full xl:min-w-80 xl:flex-1 xl:basis-auto"
           onValueChange={setPaymentQuery}
           placeholder="Search resident name"
           value={paymentQuery}

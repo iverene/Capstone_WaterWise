@@ -161,10 +161,10 @@ export default function AdminReadingsPage() {
 
       <div
         aria-label="Meter reading table controls"
-        className="flex flex-col gap-3 sm:flex-row sm:items-center"
+        className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center xl:flex-nowrap"
         role="search"
       >
-        <Search ariaLabel="Search consumption readings by consumer name" className="flex-1" onValueChange={setQuery} placeholder="Search consumer name" value={query} />
+        <Search ariaLabel="Search consumption readings by consumer name" className="w-full sm:basis-full xl:min-w-80 xl:flex-1 xl:basis-auto" onValueChange={setQuery} placeholder="Search consumer name" value={query} />
         <Filter ariaLabel="Filter by purok" className="w-full sm:w-48" onValueChange={setPurok} options={[{ label: "All puroks", value: "all" }, ...[1, 2, 3, 4, 5, 6].map((number) => ({ label: `Purok ${number}`, value: `Purok ${number}` }))]} value={purok} />
         <Filter ariaLabel="Filter by reading month" className="w-full sm:w-48" onValueChange={setMonth} options={monthOptions.map((option) => ({ label: formatMonthLabel(option), value: option }))} value={activeMonth} />
         <Filter ariaLabel="Filter by reading status" className="w-full sm:w-48" onValueChange={setReadingStatus} options={[{ label: "All statuses", value: "all" }, { label: "No reading yet", value: "pending" }, { label: "Recorded", value: "recorded" }]} value={readingStatus} />
