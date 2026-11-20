@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Pencil } from "lucide-react";
+import { ChevronDown, Pencil } from "lucide-react";
 import DiscardChangesDialog from "../components/DiscardChangesDialog";
 import Filter from "../components/Filter";
 import LoadingSkeleton from "../components/LoadingSkeleton";
@@ -102,6 +102,7 @@ export default function MeterIncidentsPage() {
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [billingGuideExpanded, setBillingGuideExpanded] = useState(true);
   const [editingIncident, setEditingIncident] = useState(null);
   const [correctionForm, setCorrectionForm] = useState(emptyCorrectionForm);
   const [correctionError, setCorrectionError] = useState("");
@@ -302,9 +303,28 @@ export default function MeterIncidentsPage() {
         </p>
       </div>
 
-      <div className="rounded-xl border border-water-100 bg-water-50 p-4 text-sm leading-6 text-water-900">
-        <p className="font-bold">How a replacement is billed</p>
-        <p className="mt-1 text-[13px] text-slate-600">
+      <div className={`rounded-xl border border-water-100 bg-water-50 px-4 text-sm text-water-900 ${billingGuideExpanded ? "py-4" : "py-3"}`}>
+        <div className="flex items-center gap-3">
+          <p className="min-w-0 flex-1 text-sm font-bold leading-5">How a replacement is billed</p>
+          <button
+            aria-controls="replacement-billing-details"
+            aria-expanded={billingGuideExpanded}
+            aria-label={billingGuideExpanded ? "Collapse replacement billing information" : "Expand replacement billing information"}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-water-800 transition hover:bg-water-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-water-600"
+            onClick={() => setBillingGuideExpanded((expanded) => !expanded)}
+            type="button"
+          >
+            <ChevronDown
+              aria-hidden="true"
+              className={`h-5 w-5 transition-transform ${billingGuideExpanded ? "rotate-180" : ""}`}
+            />
+          </button>
+        </div>
+        <p
+          className="mt-1 text-[13px] leading-6 text-slate-600"
+          hidden={!billingGuideExpanded}
+          id="replacement-billing-details"
+        >
           The old meter&apos;s carried usage is added to the new meter&apos;s first reading. A closing value above the
           latest reading uses their difference. An equal or lower closing value uses the date-based carry rule;
           incidents more than 15 days from the latest reading may use the fixed three-reading average.
@@ -325,11 +345,8 @@ export default function MeterIncidentsPage() {
           onValueChange={setStatusFilter}
           options={[
             { label: "All", value: "all" },
-            { label: "Pending", value: "pending" },
             { label: "Recorded", value: "authorized" },
             { label: "Applied", value: "consumed" },
-            { label: "Rejected", value: "rejected" },
-            { label: "Expired", value: "expired" },
           ]}
           value={statusFilter}
         />

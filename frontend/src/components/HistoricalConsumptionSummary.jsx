@@ -138,10 +138,14 @@ export default function HistoricalConsumptionSummary({ animateValue = false, cla
   const yearlyRecords = selectedYear
     ? yearly.filter((record) => String(record?.year ?? "") === String(selectedYear))
     : yearly;
+  const latestMonthlyPeriod = String(monthly.at(-1)?.month ?? "").trim();
+  const monthlyLabel = latestMonthlyPeriod
+    ? `Monthly Consumption — ${latestMonthlyPeriod.charAt(0).toUpperCase()}${latestMonthlyPeriod.slice(1)}`
+    : "Monthly Consumption";
 
   return (
     <div className={className}>
-      <HistoryKpi animateValue={animateValue} compact={compact} Icon={Droplets} label="Monthly Consumption" periodKey="month" records={monthly} showPeriodMeta={false} />
+      <HistoryKpi animateValue={animateValue} compact={compact} Icon={Droplets} label={monthlyLabel} periodKey="month" records={monthly} showPeriodMeta={false} />
       <HistoryKpi animateValue={animateValue} compact={compact} Icon={CalendarDays} label="Yearly Consumption" periodKey="year" records={yearlyRecords.length > 0 ? yearlyRecords : yearly} captionTrend />
     </div>
   );

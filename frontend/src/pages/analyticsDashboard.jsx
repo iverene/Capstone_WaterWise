@@ -1,4 +1,4 @@
-import { Info, RefreshCw } from "lucide-react";
+import { ChevronDown, Info, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import AnalyticsDescriptivePanel from "../components/AnalyticsDescriptivePanel";
@@ -48,6 +48,7 @@ export default function AnalyticsDashboard() {
   const [forecastStatus, setForecastStatus] = useState(null);
   const [retryingAiAnalysis, setRetryingAiAnalysis] = useState(false);
   const [showAiRetry, setShowAiRetry] = useState(false);
+  const [forecastNoticeExpanded, setForecastNoticeExpanded] = useState(true);
 
   useEffect(() => {
     if (activeTab === "descriptive") return undefined;
@@ -262,37 +263,41 @@ export default function AnalyticsDashboard() {
           role="tabpanel"
           tabIndex={0}
         >
-          <div className="flex items-start gap-3 rounded-2xl border border-sky-200 bg-sky-50 p-4 text-sm text-sky-900">
-            <Info aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-sky-700" />
+          <div className={`flex gap-3 rounded-2xl border border-sky-200 bg-sky-50 px-4 text-sm text-sky-900 ${forecastNoticeExpanded ? "items-start py-4" : "items-center py-3"}`}>
+            <Info aria-hidden="true" className={`h-5 w-5 shrink-0 text-sky-700 ${forecastNoticeExpanded ? "mt-0.5" : ""}`} />
             <div className="min-w-0 flex-1">
-              <p className="font-bold">Use forecasts as planning estimates</p>
-              <p className="mt-1 leading-6 text-sky-800">
-                Forecasts become available after the monthly reading cycle is completed. While the current cycle is incomplete, the next forecast remains pending and the latest completed forecast stays visible.
-                <span className="mt-1 block font-semibold">
-                  Forecast generated: {formatAnalyticsGeneratedAt(predictionGeneratedAt)}.
-                </span>
-                {forecastStatus && (
-                  <>
-                    {forecastStatus.targetLabel && (
-                      <span className="block font-semibold">
-                        Forecast displayed: {forecastStatus.targetLabel}
-                      </span>
-                    )}
-                    {forecastStatus.forecastStatus === "unavailable" && (
-                      <span className="block font-semibold">
-                        Forecast unavailable: six completed consecutive months are recommended.
-                      </span>
-                    )}
-                    {forecastStatus.nextForecastStatus === "pending" && forecastStatus.nextTargetLabel && (
-                      <span className="block font-semibold">
-                        {forecastStatus.nextTargetLabel} forecast status: Pending
-                        {forecastStatus.recorded !== null && forecastStatus.expected !== null
-                          ? ` · ${forecastStatus.recorded} of ${forecastStatus.expected} ${formatYearMonth(forecastStatus.readingPeriod)} readings recorded`
-                          : ""}
-                      </span>
-                    )}
-                  </>
-                )}
+              <p className="text-sm font-bold leading-5">Use forecasts as planning estimates</p>
+              <p
+                className="mt-1 leading-6 text-sky-800"
+                hidden={!forecastNoticeExpanded}
+                id="forecast-planning-details"
+              >
+                  Forecasts become available after the monthly reading cycle is completed. While the current cycle is incomplete, the next forecast remains pending and the latest completed forecast stays visible.
+                  <span className="mt-1 block font-semibold">
+                    Forecast generated: {formatAnalyticsGeneratedAt(predictionGeneratedAt)}.
+                  </span>
+                  {forecastStatus && (
+                    <>
+                      {forecastStatus.targetLabel && (
+                        <span className="block font-semibold">
+                          Forecast displayed: {forecastStatus.targetLabel}
+                        </span>
+                      )}
+                      {forecastStatus.forecastStatus === "unavailable" && (
+                        <span className="block font-semibold">
+                          Forecast unavailable: six completed consecutive months are recommended.
+                        </span>
+                      )}
+                      {forecastStatus.nextForecastStatus === "pending" && forecastStatus.nextTargetLabel && (
+                        <span className="block font-semibold">
+                          {forecastStatus.nextTargetLabel} forecast status: Pending
+                          {forecastStatus.recorded !== null && forecastStatus.expected !== null
+                            ? ` · ${forecastStatus.recorded} of ${forecastStatus.expected} ${formatYearMonth(forecastStatus.readingPeriod)} readings recorded`
+                            : ""}
+                        </span>
+                      )}
+                    </>
+                  )}
               </p>
             </div>
             {showAiRetry && (
@@ -306,6 +311,19 @@ export default function AnalyticsDashboard() {
                 {retryingAiAnalysis ? "Refreshing..." : "Retry AI analysis"}
               </button>
             )}
+            <button
+              aria-controls="forecast-planning-details"
+              aria-expanded={forecastNoticeExpanded}
+              aria-label={forecastNoticeExpanded ? "Collapse forecast information" : "Expand forecast information"}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-sky-800 transition hover:bg-sky-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600"
+              onClick={() => setForecastNoticeExpanded((expanded) => !expanded)}
+              type="button"
+            >
+              <ChevronDown
+                aria-hidden="true"
+                className={`h-5 w-5 transition-transform ${forecastNoticeExpanded ? "rotate-180" : ""}`}
+              />
+            </button>
           </div>
 
           <section aria-label="Forecast summary" className="space-y-4">
