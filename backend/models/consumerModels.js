@@ -7,7 +7,10 @@ import {
   duplicateAccountIdentityMessage,
   ensureAccountIdentityIsUnique,
 } from "./accountIdentityModels.js";
-import { hashAccountPassword } from "./authModels.js";
+import {
+  hashAccountPassword,
+  passwordMatchesStoredHash,
+} from "./authModels.js";
 import {
   currentManilaDate,
   disconnectionGrace,
@@ -364,6 +367,26 @@ export const updateConsumer = async (id, updates = {}) => {
     if (Buffer.byteLength(updates.password, "utf8") > 72) {
       throw createError("Password must not exceed 72 bytes.");
     }
+
+    const { data: currentAccount, error: currentAccountError } = await supabase
+      .from("consumers")
+      .select("password")
+      .eq("id", consumerId)
+      .maybeSingle();
+
+    if (currentAccountError) {
+      throw createError(
+        `Failed to verify the current resident password: ${currentAccountError.message}`,
+        500
+      );
+    }
+    if (!currentAccount) {
+      throw createError("Consumer account not found.", 404);
+    }
+    if (await passwordMatchesStoredHash(updates.password, currentAccount.password)) {
+      throw createError("Your new password must be different from your current password.");
+    }
+
     updateData.password = await bcrypt.hash(updates.password, 10);
   }
 
