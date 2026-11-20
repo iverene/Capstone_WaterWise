@@ -109,7 +109,22 @@ function MonthlyConsumptionTrend() {
             .sort((a, b) => a.monthIndex - b.monthIndex)
         : [];
 
-      const lastFiveMonths = normalizedHistory.slice(-5);
+      const smaInputs = Array.isArray(predictionData?.historicalInputs)
+        ? predictionData.historicalInputs
+            .map((record) => {
+              const consumption = Number(record?.consumption);
+              if (!Number.isFinite(consumption)) return null;
+              return {
+                consumption,
+                month: formatMonthLabel(formatYearMonth(record?.period)),
+                predicted: null,
+              };
+            })
+            .filter(Boolean)
+        : [];
+      const recentHistory = smaInputs.length > 0
+        ? smaInputs
+        : normalizedHistory.slice(-5);
 
       const rawPredictedValue =
         predictionData?.prediction ??
@@ -134,9 +149,9 @@ function MonthlyConsumptionTrend() {
         predictionData?.period ||
         "Next Month";
 
-      const connectedHistory = lastFiveMonths.map((record, index) => ({
+      const connectedHistory = recentHistory.map((record, index) => ({
         ...record,
-        predicted: index === lastFiveMonths.length - 1 ? record.consumption : null,
+        predicted: index === recentHistory.length - 1 ? record.consumption : null,
       }));
 
       const finalData = [

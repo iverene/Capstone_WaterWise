@@ -215,16 +215,19 @@ export function recordYearMonth(record, fallbackYear = null) {
 
 /**
  * Sum `valueOf(record)` into calendar buckets. Buckets with no records keep
- * zero so empty months render as gaps at zero instead of vanishing.
+ * null so charts render a data gap instead of reporting false zero usage.
  */
 export function fillMonthlyBuckets(records, buckets, valueOf, fallbackYear = null) {
   const currentYear = fallbackYear ?? manilaCalendar().year;
-  const totals = new Map(buckets.map((bucket) => [bucket.key, 0]));
+  const totals = new Map(buckets.map((bucket) => [bucket.key, null]));
   for (const record of records ?? []) {
     const position = recordYearMonth(record, currentYear);
     if (!position || !totals.has(position.key)) continue;
-    const amount = Number(valueOf(record));
-    totals.set(position.key, totals.get(position.key) + (Number.isFinite(amount) ? amount : 0));
+    const rawAmount = valueOf(record);
+    if (rawAmount === null || rawAmount === undefined || rawAmount === "") continue;
+    const amount = Number(rawAmount);
+    if (!Number.isFinite(amount)) continue;
+    totals.set(position.key, (totals.get(position.key) ?? 0) + amount);
   }
   return buckets.map((bucket) => ({ ...bucket, consumption: totals.get(bucket.key) }));
 }
@@ -237,16 +240,19 @@ export function trimTrailingEmpty(buckets) {
   return (buckets ?? []).slice(0, end);
 }
 
-/** Fill a trailing year range with zeros where records are missing. */
+/** Fill a trailing year range with null where records are missing. */
 export function fillYearlyBuckets(records, buckets, valueOf, yearOf) {
-  const totals = new Map(buckets.map((bucket) => [bucket.key, 0]));
+  const totals = new Map(buckets.map((bucket) => [bucket.key, null]));
   for (const record of records ?? []) {
     const year = Number(yearOf(record));
     if (!Number.isInteger(year)) continue;
     const key = String(year);
     if (!totals.has(key)) continue;
-    const amount = Number(valueOf(record));
-    totals.set(key, totals.get(key) + (Number.isFinite(amount) ? amount : 0));
+    const rawAmount = valueOf(record);
+    if (rawAmount === null || rawAmount === undefined || rawAmount === "") continue;
+    const amount = Number(rawAmount);
+    if (!Number.isFinite(amount)) continue;
+    totals.set(key, (totals.get(key) ?? 0) + amount);
   }
   return buckets.map((bucket) => ({ ...bucket, consumption: totals.get(bucket.key) }));
 }

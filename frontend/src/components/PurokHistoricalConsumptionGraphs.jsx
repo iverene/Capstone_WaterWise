@@ -12,7 +12,7 @@ const COLORS = Array(6).fill("#0284C7");
 const unwrap = (response) => response?.data?.data ?? response?.data ?? response ?? [];
 
 // Bucket raw history into calendar periods so months/years with no readings
-// render at zero instead of vanishing and faking the trend. Monthly shows Jan
+// render as gaps instead of false zero usage. Monthly shows Jan
 // through the current month for this year (up to 12), and all of a past year.
 function normalize(response, mode, selectedYear) {
   const records = unwrap(response);
@@ -29,8 +29,10 @@ function normalize(response, mode, selectedYear) {
         .map((item) => {
           const position = parseYearMonth(item?.month ?? item?.period, anchorYear);
           if (!position || position.monthIndex < 0 || !Number.isInteger(position.year)) return null;
-          const amount = Number(item?.consumption ?? 0);
-          return { ...position, consumption: Number.isFinite(amount) ? amount : 0 };
+          const rawAmount = item?.consumption;
+          if (rawAmount === null || rawAmount === undefined || rawAmount === "") return null;
+          const amount = Number(rawAmount);
+          return Number.isFinite(amount) ? { ...position, consumption: amount } : null;
         })
         .filter(Boolean);
       const allYearBuckets = monthBuckets({ year: anchorYear });
@@ -38,19 +40,21 @@ function normalize(response, mode, selectedYear) {
       const buckets = anchorYear === current.year
         ? allYearBuckets.slice(0, current.monthIndex + 1)
         : allYearBuckets;
-      const totals = new Map(buckets.map((bucket) => [bucket.key, 0]));
+      const totals = new Map(buckets.map((bucket) => [bucket.key, null]));
       for (const entry of parsed) {
         if (entry.year !== anchorYear) continue;
         const key = `${entry.year}-${String(entry.monthIndex + 1).padStart(2, "0")}`;
-        if (totals.has(key)) totals.set(key, totals.get(key) + entry.consumption);
+        if (totals.has(key)) totals.set(key, (totals.get(key) ?? 0) + entry.consumption);
       }
       historical = buckets.map((bucket) => ({ consumption: totals.get(bucket.key), period: bucket.label }));
     } else {
       const entries = items
         .map((item) => {
           const year = Number(item?.year ?? item?.period);
-          const amount = Number(item?.consumption ?? 0);
-          return Number.isInteger(year) ? { consumption: Number.isFinite(amount) ? amount : 0, year } : null;
+          const rawAmount = item?.consumption;
+          if (rawAmount === null || rawAmount === undefined || rawAmount === "") return null;
+          const amount = Number(rawAmount);
+          return Number.isInteger(year) && Number.isFinite(amount) ? { consumption: amount, year } : null;
         })
         .filter(Boolean);
       const { year: currentYear } = manilaCalendar();
@@ -70,6 +74,10 @@ function normalize(response, mode, selectedYear) {
 
 function PurokGraph({ color, data, purok }) {
   const gradientId = `purok-history-fill-${useId().replace(/:/g, "")}`;
+  const recordedData = data.filter((entry) => Number.isFinite(entry?.consumption));
+  // A trend describes the current displayed period against the immediately
+  // preceding period. Do not skip a missing current month and compare two
+  // older records, because that makes a stale percentage look current.
   const latest = data.at(-1);
   const previous = data.at(-2);
 
@@ -77,7 +85,11 @@ function PurokGraph({ color, data, purok }) {
   let trendDirection = "neutral";
   let trendTone = "neutral";
 
-  if (latest && previous && previous.consumption > 0) {
+  if (
+    Number.isFinite(latest?.consumption)
+    && Number.isFinite(previous?.consumption)
+    && previous.consumption > 0
+  ) {
     const change = ((latest.consumption - previous.consumption) / previous.consumption) * 100;
     const rounded = Math.round(change * 10) / 10;
     trend = `${change >= 0 ? "+" : ""}${rounded}%`;
@@ -107,7 +119,7 @@ function PurokGraph({ color, data, purok }) {
         </div>
       </div>
 
-      {data.length > 0 ? (
+      {recordedData.length > 0 ? (
         <div aria-label={`${purok} historical consumption graph`} className="mt-4 h-60">
           <ResponsiveContainer height="100%" width="100%">
             <AreaChart data={data} margin={{ bottom: 0, left: 0, right: 12, top: 8 }}>
@@ -115,7 +127,7 @@ function PurokGraph({ color, data, purok }) {
               <XAxis dataKey="period" tick={{ fill: "#64748b", fontSize: 11 }} tickLine={false} />
               <YAxis axisLine={false} tick={{ fill: "#64748b", fontSize: 11 }} tickFormatter={(value) => Number(value).toLocaleString("en-PH", { maximumFractionDigits: 0 })} tickLine={false} width={44} />
               <Tooltip content={<ChartTooltip unit="" valueFormatter={(entry) => `${Number(entry ?? 0).toLocaleString("en-PH", { maximumFractionDigits: 2 })} m³`} />} cursor={{ stroke: "#bae6fd" }} />
-              <Area activeDot={{ fill: color, r: 4, strokeWidth: 0 }} dataKey="consumption" dot={{ fill: color, r: 3, stroke: "#ffffff", strokeWidth: 2 }} fill={`url(#${gradientId})`} name="Historical Consumption" stroke={color} strokeWidth={2.5} type="monotone" />
+              <Area activeDot={{ fill: color, r: 4, strokeWidth: 0 }} connectNulls={false} dataKey="consumption" dot={{ fill: color, r: 3, stroke: "#ffffff", strokeWidth: 2 }} fill={`url(#${gradientId})`} name="Historical Consumption" stroke={color} strokeWidth={2.5} type="monotone" />
             </AreaChart>
           </ResponsiveContainer>
         </div>
@@ -180,14 +192,6 @@ export default function PurokHistoricalConsumptionGraphs() {
 
   const displayedPuroks = useMemo(() => {
     const source = period === "monthly" ? monthly : yearly;
-    const current = manilaCalendar();
-    const zeroMonths = monthly.length > 0
-      ? monthly[0].historical.map(({ period }) => ({ consumption: 0, period }))
-      : monthBuckets({ year: Number(selectedYear) || manilaCalendar().year })
-        .filter((bucket) => {
-          return bucket.year < current.year || (bucket.year === current.year && bucket.monthIndex <= current.monthIndex);
-        })
-        .map((bucket) => ({ consumption: 0, period: bucket.label }));
     const purokNumber = (value) => {
       const match = String(value ?? "").match(/\d+/);
       return match ? Number(match[0]) : null;
@@ -201,10 +205,10 @@ export default function PurokHistoricalConsumptionGraphs() {
       }) ?? null;
     };
     return PUROKS.map((purok) => ({
-      historical: findRecord(purok)?.historical ?? (period === "monthly" && monthly.length > 0 ? zeroMonths : []),
+      historical: findRecord(purok)?.historical ?? [],
       purok,
     }));
-  }, [monthly, period, selectedYear, yearly]);
+  }, [monthly, period, yearly]);
 
   return (
     <section aria-label="Consumption per purok" className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">

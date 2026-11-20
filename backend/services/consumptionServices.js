@@ -25,6 +25,19 @@ const yearlyTotal = (record) =>
     0
   );
 
+const monthlyPeriodEntries = (record) =>
+  (record?.recordedMonths ?? [])
+    .map((month) => {
+      const monthIndex = MONTHS.indexOf(month);
+      const year = Number(record?.year);
+      if (monthIndex < 0 || !Number.isInteger(year)) return null;
+      return {
+        consumption: toNumber(record[month]),
+        period: `${year}-${String(monthIndex + 1).padStart(2, "0")}`,
+      };
+    })
+    .filter(Boolean);
+
 export const createReading = async (reading, actor = null) =>
   createConsumptionReading({
     ...reading,
@@ -80,6 +93,53 @@ export const getOverallMonthlyHistory = async (requestedYear) => {
   return MONTHS
     .filter((month) => recordedMonths.has(month))
     .map((month) => ({ month, consumption: toNumber(totals[month]) }));
+};
+
+// Forecasting needs unambiguous period keys and may span calendar years.
+// These records include only months that have at least one stored reading;
+// predictionServices applies the stricter completed-month coverage rule.
+export const getOverallMonthlyPeriodHistory = async () => {
+  const records = await getPurokPredictionData();
+  const totals = new Map();
+
+  records.forEach((record) => {
+    monthlyPeriodEntries(record).forEach(({ consumption, period }) => {
+      totals.set(period, (totals.get(period) ?? 0) + consumption);
+    });
+  });
+
+  return [...totals.entries()]
+    .sort(([periodA], [periodB]) => periodA.localeCompare(periodB))
+    .map(([period, consumption]) => ({ consumption, period }));
+};
+
+export const getAllPuroksMonthlyPeriodHistory = async () => {
+  const records = await getPurokPredictionData();
+  const grouped = new Map();
+
+  records.forEach((record) => {
+    const purok = String(record?.purok ?? "").trim();
+    if (!purok) return;
+    if (!grouped.has(purok)) grouped.set(purok, new Map());
+    const totals = grouped.get(purok);
+    monthlyPeriodEntries(record).forEach(({ consumption, period }) => {
+      totals.set(period, (totals.get(period) ?? 0) + consumption);
+    });
+  });
+
+  return [...grouped.entries()]
+    .sort(([purokA], [purokB]) => purokA.localeCompare(purokB, undefined, { numeric: true }))
+    .map(([purok, totals]) => ({
+      historical: [...totals.entries()]
+        .sort(([periodA], [periodB]) => periodA.localeCompare(periodB))
+        .map(([period, consumption]) => ({ consumption, period })),
+      purok,
+    }));
+};
+
+export const getPerPurokMonthlyPeriodHistory = async (purok) => {
+  const allPuroks = await getAllPuroksMonthlyPeriodHistory();
+  return allPuroks.find((record) => record.purok === purok)?.historical ?? [];
 };
 
 export const getOverallYearlyHistory = async () => {

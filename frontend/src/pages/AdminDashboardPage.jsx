@@ -113,6 +113,8 @@ export default function AdminDashboardPage() {
     ? ((metrics.collectedMonth - metrics.collectedPrevious) / metrics.collectedPrevious) * 100
     : null;
   const hasBillingStatus = metrics?.billingStatus.some((entry) => Number(entry.value) > 0) ?? false;
+  const hasConsumptionSeries = metrics?.consumptionSeries.some((entry) => Number.isFinite(entry.cubicMeters)) ?? false;
+  const hasPurokConsumption = metrics?.purokTop.some((entry) => entry.hasRecords) ?? false;
   const billingStatusData = hasBillingStatus
     ? metrics.billingStatus
     : [{ name: "No billing", value: 1 }];
@@ -210,7 +212,7 @@ export default function AdminDashboardPage() {
             </ChartCard>
 
             <ChartCard title="Consumption">
-              <ResponsiveContainer height="100%" width="100%">
+              {hasConsumptionSeries ? <ResponsiveContainer height="100%" width="100%">
                 <AreaChart data={metrics.consumptionSeries} margin={{ bottom: 0, left: 0, right: 0, top: 8 }}>
                   <defs>
                     <linearGradient id="dashboard-consumption-fill" x1="0" x2="0" y1="0" y2="1">
@@ -221,9 +223,13 @@ export default function AdminDashboardPage() {
                   <XAxis axisLine={false} dataKey="month" tick={{ fill: "#64748b", fontSize: 12 }} tickLine={false} />
                   <YAxis axisLine={false} tick={{ fill: "#64748b", fontSize: 12 }} tickFormatter={compactCubicMeters} tickLine={false} width={44} />
                   <Tooltip content={<ChartTooltip unit="" valueFormatter={(value) => formatCubicMeters(value)} />} cursor={{ stroke: "#bae6fd" }} />
-                  <Area activeDot={{ fill: "#0284c7", r: 4, strokeWidth: 0 }} dataKey="cubicMeters" dot={{ fill: "#0284c7", r: 3, strokeWidth: 2, stroke: "#ffffff" }} fill="url(#dashboard-consumption-fill)" name="Consumption" stroke="#0284c7" strokeWidth={2.5} type="monotone" />
+                  <Area activeDot={{ fill: "#0284c7", r: 4, strokeWidth: 0 }} connectNulls={false} dataKey="cubicMeters" dot={{ fill: "#0284c7", r: 3, strokeWidth: 2, stroke: "#ffffff" }} fill="url(#dashboard-consumption-fill)" name="Consumption" stroke="#0284c7" strokeWidth={2.5} type="monotone" />
                 </AreaChart>
-              </ResponsiveContainer>
+              </ResponsiveContainer> : (
+                <div className="flex h-full items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 px-5 text-center text-sm text-slate-500">
+                  No recorded consumption data.
+                </div>
+              )}
             </ChartCard>
 
             <ChartCard badge={hasBillingStatus ? "All Bills" : "No Billing"} title="Billing Status">
@@ -259,7 +265,7 @@ export default function AdminDashboardPage() {
             </ChartCard>
 
             <ChartCard badge={metrics.currentMonthLabel} chartClassName="h-60" title="Consumption by Purok">
-              <ResponsiveContainer height="100%" width="100%">
+              {hasPurokConsumption ? <ResponsiveContainer height="100%" width="100%">
                 <BarChart data={metrics.purokTop} layout="vertical" margin={{ bottom: 0, left: 0, right: 40, top: 0 }}>
                   <XAxis axisLine={false} tick={{ fill: "#64748b", fontSize: 11 }} tickFormatter={compactCubicMeters} tickLine={false} type="number" />
                   <YAxis axisLine={false} dataKey="purok" interval={0} tick={(props) => <PurokAxisTick {...props} series={metrics.purokTop} />} tickLine={false} type="category" width={132} />
@@ -267,7 +273,11 @@ export default function AdminDashboardPage() {
                   <Bar background={{ fill: "#f1f5f9", radius: 7 }} barSize={14} dataKey="cubicMeters" fill="#0284c7" name="Consumption" radius={[7, 7, 7, 7]}>
                   </Bar>
                 </BarChart>
-              </ResponsiveContainer>
+              </ResponsiveContainer> : (
+                <div className="flex h-full items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 px-5 text-center text-sm text-slate-500">
+                  No consumption readings recorded this month.
+                </div>
+              )}
             </ChartCard>
           </div>
         </>

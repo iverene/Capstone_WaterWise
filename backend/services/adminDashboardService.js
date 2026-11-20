@@ -4,7 +4,7 @@ import { getConsumers } from "../models/consumerModels.js";
 import { getPayments } from "../models/paymentModels.js";
 import { currentManilaDate } from "../utils/billingPolicy.js";
 
-const CACHE_PREFIX = "waterwise:admin-dashboard:metrics";
+const CACHE_PREFIX = "waterwise:admin-dashboard:metrics:v2";
 const CACHE_TTL_SECONDS = 8 * 60 * 60;
 const MONTH_LABELS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -90,6 +90,7 @@ async function buildAdminDashboardMetrics(now = new Date()) {
   );
   const collectionsByMonth = new Map(months.map(({ key }) => [key, 0]));
   const consumptionByMonth = new Map(months.map(({ key }) => [key, 0]));
+  const consumptionMonthsWithRecords = new Set();
   const purokUsage = new Map();
   const readingsThisMonth = new Set();
   const debtors = new Set();
@@ -118,11 +119,18 @@ async function buildAdminDashboardMetrics(now = new Date()) {
 
     const consumption = consumptionOf(billing);
     const billingMonth = monthKeyOf(billing?.billing_date ?? consumption?.reading_date);
-    const cubicMeters = Number(consumption?.consumption ?? 0);
-    if (billingMonth && monthKeys.has(billingMonth)) {
+    const rawConsumption = consumption?.consumption;
+    const cubicMeters = Number(rawConsumption);
+    const hasConsumptionRecord = consumption != null
+      && rawConsumption !== null
+      && rawConsumption !== undefined
+      && rawConsumption !== ""
+      && Number.isFinite(cubicMeters);
+    if (billingMonth && monthKeys.has(billingMonth) && hasConsumptionRecord) {
       consumptionByMonth.set(billingMonth, consumptionByMonth.get(billingMonth) + cubicMeters);
+      consumptionMonthsWithRecords.add(billingMonth);
     }
-    if (billingMonth === currentKey) {
+    if (billingMonth === currentKey && hasConsumptionRecord) {
       readingsThisMonth.add(residentKey);
       const purok = purokOf(billing);
       purokUsage.set(purok, (purokUsage.get(purok) ?? 0) + cubicMeters);
@@ -160,7 +168,9 @@ async function buildAdminDashboardMetrics(now = new Date()) {
     })),
     consumptionSeries: months.map(({ key, label }) => ({
       month: label,
-      cubicMeters: Math.round(consumptionByMonth.get(key) * 10) / 10,
+      cubicMeters: consumptionMonthsWithRecords.has(key)
+        ? Math.round(consumptionByMonth.get(key) * 10) / 10
+        : null,
     })),
     billingStatus: [
       { name: "Paid This Month", value: Math.round(paidThisMonthTotal * 100) / 100 },
@@ -169,7 +179,9 @@ async function buildAdminDashboardMetrics(now = new Date()) {
     ],
     purokTop: PUROK_NAMES.map((purok) => ({
       purok,
-      cubicMeters: Math.round((purokUsage.get(purok) ?? 0) * 10) / 10,
+      cubicMeters: purokUsage.has(purok)
+        ? Math.round(purokUsage.get(purok) * 10) / 10
+        : null,
       hasRecords: purokUsage.has(purok),
     })),
   };

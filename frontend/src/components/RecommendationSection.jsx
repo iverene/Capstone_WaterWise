@@ -20,6 +20,7 @@ import { hasDismissedAnalyticsBaselineWarning, markAnalyticsBaselineWarningDismi
 import { useToast } from "./Toast";
 import LoadingSkeleton from "./LoadingSkeleton";
 import { formatAnalyticsGeneratedAt } from "../utils/analyticsGeneratedAt";
+import { formatYearMonth } from "../utils/chartPeriod";
 
 const EMPTY_RECOMMENDATIONS = {
   overallMonthly: null,
@@ -211,11 +212,16 @@ export default function RecommendationSection() {
       const recorded = Number(predictionCoverage?.recorded);
       const expected = Number(predictionCoverage?.expected);
       setForecastStatus(
-        Number.isInteger(recorded) && Number.isInteger(expected)
+        prediction
           ? {
-              complete: prediction?.forecastStatus === "complete" || predictionCoverage?.complete === true,
-              expected,
-              recorded,
+              expected: Number.isInteger(expected) ? expected : null,
+              forecastStatus: prediction?.forecastStatus ?? null,
+              method: prediction?.method ?? null,
+              nextForecastStatus: prediction?.nextForecastStatus ?? null,
+              nextTargetLabel: prediction?.nextTargetLabel || formatYearMonth(prediction?.nextTargetPeriod),
+              readingPeriod: predictionCoverage?.period ?? null,
+              recorded: Number.isInteger(recorded) ? recorded : null,
+              targetLabel: prediction?.targetLabel || formatYearMonth(prediction?.targetPeriod),
             }
           : null,
       );
@@ -272,12 +278,19 @@ export default function RecommendationSection() {
   const overall = period === "monthly"
     ? recommendations.overallMonthly
     : recommendations.overallYearly;
-  const forecastStatusLabel = period === "monthly"
-    && forecastStatus
-    ? forecastStatus.complete
-      ? "Complete"
-      : `Preliminary · ${forecastStatus.recorded} of ${forecastStatus.expected} readings recorded`
-    : null;
+  const forecastStatusLabels = period === "monthly" && forecastStatus
+    ? [
+        forecastStatus.targetLabel ? `Forecast displayed: ${forecastStatus.targetLabel}` : null,
+        forecastStatus.forecastStatus === "unavailable"
+          ? "Forecast unavailable: six completed consecutive months are recommended."
+          : null,
+        forecastStatus.nextForecastStatus === "pending" && forecastStatus.nextTargetLabel
+          ? `${forecastStatus.nextTargetLabel} forecast status: Pending${forecastStatus.recorded !== null && forecastStatus.expected !== null
+            ? ` · ${forecastStatus.recorded} of ${forecastStatus.expected} ${formatYearMonth(forecastStatus.readingPeriod)} readings recorded`
+            : ""}`
+          : null,
+      ].filter(Boolean)
+    : [];
   const baselineStatus = period === "monthly"
     ? (baselineMonthlyCount === null ? null : getMonthlyBaselineStatus(baselineMonthlyCount, baselineMonthlyHistory, "recommendation"))
     : (baselineYearlyCount === null ? null : getYearlyBaselineStatus(baselineYearlyCount, baselineYearlyHistory, "recommendation"));
@@ -374,15 +387,13 @@ export default function RecommendationSection() {
         <div>
           <p className="font-bold">Human review required</p>
           <p className="mt-1 leading-6 text-emerald-800">
-            Recommendations update automatically every day at 12:00 AM, 12:00 PM, and 4:00 PM. New readings wait for the next scheduled analysis, and recommendations never automatically change service operations.
+            Recommendations are generated after the monthly reading cycle is completed and when relevant event context changes. A daily recovery check at 12:15 AM retries missed or failed analysis, and recommendations never automatically change service operations.
             <span className="mt-1 block font-semibold">
               Recommendations generated: {formatAnalyticsGeneratedAt(recommendationGeneratedAt)}.
             </span>
-            {forecastStatusLabel && (
-              <span className="block font-semibold">
-                Forecast status: {forecastStatusLabel}
-              </span>
-            )}
+            {forecastStatusLabels.map((label) => (
+              <span className="block font-semibold" key={label}>{label}</span>
+            ))}
           </p>
         </div>
       </div>
