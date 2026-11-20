@@ -172,7 +172,7 @@ export default function RecommendationSection() {
   const toast = useToast();
   const baselineToastId = useRef(null);
   const baselineToastMessage = useRef(null);
-  const [expandedPurok, setExpandedPurok] = useState(null);
+  const [collapsedPuroks, setCollapsedPuroks] = useState(() => new Set());
   const [recommendationGeneratedAt, setRecommendationGeneratedAt] = useState(null);
   const [forecastStatus, setForecastStatus] = useState(null);
 
@@ -414,7 +414,7 @@ export default function RecommendationSection() {
                 aria-pressed={period === option}
                 className={`rounded-xl px-4 py-2 text-xs font-bold capitalize transition ${period === option ? "bg-white text-water-700 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}
                 key={option}
-                onClick={() => { setPeriod(option); setExpandedPurok(null); }}
+                onClick={() => { setPeriod(option); setCollapsedPuroks(new Set()); }}
                 type="button"
               >
                 {option}
@@ -453,13 +453,21 @@ export default function RecommendationSection() {
             {purokItems.length > 0 ? (
               <ul className="divide-y divide-slate-100 border-y border-slate-100">
                 {purokItems.map((item) => {
-                  const expanded = expandedPurok === item.purok;
+                  const expanded = !collapsedPuroks.has(item.purok);
+                  const detailsId = `purok-recommendation-${period}-${String(item.purok).toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
                   return (
                     <li key={item.purok}>
                       <button
+                        aria-controls={detailsId}
                         aria-expanded={expanded}
+                        aria-label={`${expanded ? "Minimize" : "Show"} recommendation for ${item.purok}`}
                         className="flex min-h-16 w-full items-center gap-3 px-1 py-1 text-left transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-water-600"
-                        onClick={() => setExpandedPurok(expanded ? null : item.purok)}
+                        onClick={() => setCollapsedPuroks((current) => {
+                          const next = new Set(current);
+                          if (next.has(item.purok)) next.delete(item.purok);
+                          else next.add(item.purok);
+                          return next;
+                        })}
                         type="button"
                       >
                         {Number.isFinite(item.rank) ? (
@@ -479,7 +487,7 @@ export default function RecommendationSection() {
                         <ChevronDown aria-hidden="true" className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${expanded ? "rotate-180" : ""}`} />
                       </button>
                       {expanded && (
-                        <div className="px-1 pb-4">
+                        <div className="px-1 pb-4" id={detailsId}>
                           <RecommendationDetails recommendation={item.result} summary={item.result?.summary} />
                         </div>
                       )}
