@@ -3,6 +3,7 @@ import {
   hasEventStarted,
   isAllowedEventLocation,
   isPastEventSchedule,
+  maximumEventScheduleDate,
 } from "../utils/eventPolicy.js";
 
 const EVENT_FIELDS =
@@ -93,6 +94,9 @@ const eventPayload = (event, createdBy) => ({
 const requireCurrentOrFutureEventSchedule = (eventDate, eventTime) => {
   if (isPastEventSchedule(eventDate, eventTime)) {
     throw createError("Events must be scheduled for the current Manila time or later.", 409);
+  }
+  if (eventDate > maximumEventScheduleDate()) {
+    throw createError("Events can only be scheduled up to six months in advance.", 409);
   }
 };
 
