@@ -1,4 +1,5 @@
 import { supabase } from "../config/supabase.js";
+import { fetchAllPages } from "../utils/supabasePagination.js";
 
 const predictionError = (message) => {
   const error = new Error(message);
@@ -23,6 +24,23 @@ export async function getConsumptionSourceVersion({ includeEvents = true } = {})
   const latestRecord = data?.[0] ?? null;
   const recordCount = count ?? 0;
 
+  const { data: consumerData, error: consumerError, count: activeConsumerCount } = await supabase
+    .from("consumers")
+    .select("id, updated_at", { count: "exact" })
+    .eq("status", "active")
+    .order("updated_at", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(1);
+
+  if (consumerError) {
+    throw predictionError(
+      `Failed to inspect active resident data: ${consumerError.message}`,
+    );
+  }
+
+  const latestActiveConsumer = consumerData?.[0] ?? null;
+  const activeConsumerFingerprint = `${activeConsumerCount ?? 0}:${latestActiveConsumer?.id ?? 0}:${latestActiveConsumer?.updated_at ?? "empty"}`;
+
   let eventFingerprint = "excluded";
   if (includeEvents) {
     eventFingerprint = "no-events";
@@ -43,9 +61,66 @@ export async function getConsumptionSourceVersion({ includeEvents = true } = {})
   }
 
   return {
-    signature: `history-v5:${recordCount}:${latestRecord?.id ?? 0}:${latestRecord?.updated_at ?? "empty"}:events:${eventFingerprint}`,
+    signature: `history-v6:${recordCount}:${latestRecord?.id ?? 0}:${latestRecord?.updated_at ?? "empty"}:active:${activeConsumerFingerprint}:events:${eventFingerprint}`,
     recordCount,
     latestConsumptionId: latestRecord?.id ?? null,
+  };
+}
+
+export async function getReadingCoverageForPeriod(period) {
+  if (!/^\d{4}-\d{2}$/.test(String(period ?? ""))) return null;
+  const [year, month] = String(period).split("-").map(Number);
+  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
+    return null;
+  }
+
+  const startDate = `${year}-${String(month).padStart(2, "0")}-01`;
+  const endDateValue = new Date(Date.UTC(year, month, 1));
+  const endDate = `${endDateValue.getUTCFullYear()}-${String(endDateValue.getUTCMonth() + 1).padStart(2, "0")}-01`;
+  const endTimestamp = `${endDate}T00:00:00.000Z`;
+
+  const [activeResidentsResult, readingsResult] = await Promise.all([
+    fetchAllPages(() => supabase
+      .from("consumers")
+      .select("id")
+      .eq("status", "active")
+      .lt("created_at", endTimestamp)
+      .order("id", { ascending: true })),
+    fetchAllPages(() => supabase
+      .from("consumption")
+      .select("consumer_id")
+      .gte("reading_date", startDate)
+      .lt("reading_date", endDate)
+      .order("consumer_id", { ascending: true })),
+  ]);
+
+  if (activeResidentsResult.error) {
+    throw predictionError(
+      `Failed to retrieve active residents for forecast coverage: ${activeResidentsResult.error.message}`,
+    );
+  }
+  if (readingsResult.error) {
+    throw predictionError(
+      `Failed to retrieve readings for forecast coverage: ${readingsResult.error.message}`,
+    );
+  }
+
+  const activeResidentIds = new Set(
+    (activeResidentsResult.data ?? []).map((resident) => Number(resident.id)),
+  );
+  const recordedResidentIds = new Set(
+    (readingsResult.data ?? [])
+      .map((reading) => Number(reading.consumer_id))
+      .filter((consumerId) => activeResidentIds.has(consumerId)),
+  );
+  const expected = activeResidentIds.size;
+  const recorded = recordedResidentIds.size;
+
+  return {
+    complete: expected > 0 && recorded >= expected,
+    expected,
+    period,
+    recorded,
   };
 }
 

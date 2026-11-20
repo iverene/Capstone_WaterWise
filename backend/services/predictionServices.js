@@ -13,6 +13,7 @@ import {
   getLatestConsumptionReadingPeriod,
   getLatestPredictionGeneratedAt,
   getLatestStoredPrediction,
+  getReadingCoverageForPeriod,
   getStoredPrediction,
   storePrediction,
 } from "../models/predictionModels.js";
@@ -37,8 +38,19 @@ const forecastPeriodAfter = (sourcePeriod) => {
   };
 };
 
+const forecastMetadataForSourcePeriod = async (sourcePeriod) => {
+  const forecastPeriod = forecastPeriodAfter(sourcePeriod);
+  if (!forecastPeriod) return null;
+  const readingCoverage = await getReadingCoverageForPeriod(forecastPeriod.sourcePeriod);
+  return {
+    ...forecastPeriod,
+    forecastStatus: readingCoverage?.complete ? "complete" : "preliminary",
+    readingCoverage,
+  };
+};
+
 const monthlyForecastPeriod = async () =>
-  forecastPeriodAfter(await getLatestConsumptionReadingPeriod());
+  forecastMetadataForSourcePeriod(await getLatestConsumptionReadingPeriod());
 
 const validPeriodKey = (value) => /^\d{4}-\d{2}$/.test(String(value ?? ""));
 
@@ -46,7 +58,22 @@ const predictionPeriodMetadata = (value) => {
   if (!validPeriodKey(value?.sourcePeriod) || !validPeriodKey(value?.targetPeriod)) {
     return {};
   }
+  const readingCoverage = value?.readingCoverage;
+  const validCoverage = readingCoverage
+    && Number.isInteger(Number(readingCoverage.recorded))
+    && Number.isInteger(Number(readingCoverage.expected));
   return {
+    ...(validCoverage
+      ? {
+          forecastStatus: readingCoverage.complete ? "complete" : "preliminary",
+          readingCoverage: {
+            complete: Boolean(readingCoverage.complete),
+            expected: Number(readingCoverage.expected),
+            period: String(readingCoverage.period ?? value.sourcePeriod),
+            recorded: Number(readingCoverage.recorded),
+          },
+        }
+      : {}),
     sourcePeriod: value.sourcePeriod,
     targetPeriod: value.targetPeriod,
     targetLabel: String(value.targetLabel ?? value.targetPeriod),
@@ -363,13 +390,23 @@ const readStoredPrediction = async (cacheKey, options) => {
   const hasMetadata = Array.isArray(prediction)
     ? prediction.every((item) => validPeriodKey(item?.targetPeriod))
     : validPeriodKey(prediction?.targetPeriod);
-  if (hasMetadata) return prediction;
+  const hasCoverage = Array.isArray(prediction)
+    ? prediction.every((item) => item?.readingCoverage)
+    : Boolean(prediction?.readingCoverage);
+  if (hasMetadata && hasCoverage) return prediction;
+  if (hasMetadata) {
+    const firstPrediction = Array.isArray(prediction) ? prediction[0] : prediction;
+    return attachForecastPeriod(
+      prediction,
+      await forecastMetadataForSourcePeriod(firstPrediction?.sourcePeriod),
+    );
+  }
   const cachedSourcePeriod = await getConsumptionReadingPeriodById(
     stored?.latest_consumption_id,
   );
   return attachForecastPeriod(
     prediction,
-    forecastPeriodAfter(cachedSourcePeriod) ?? await monthlyForecastPeriod(),
+    await forecastMetadataForSourcePeriod(cachedSourcePeriod) ?? await monthlyForecastPeriod(),
   );
 };
 

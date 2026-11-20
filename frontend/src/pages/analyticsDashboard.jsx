@@ -10,7 +10,7 @@ import MonthlyConsumptionTrend from "../components/MonthlyConsumptionTrend";
 import YearlyConsumptionTrend from "../components/YearlyConsumptionTrend";
 import PerPurokConsumptionTrend from "../components/PerPurokConsumptionTrend";
 import RecommendationSection from "../components/RecommendationSection";
-import { fetchMonthlyHistory, fetchPredictionGeneratedAt, fetchYearlyHistory } from "../services/consumptionAPI";
+import { fetchMonthlyHistory, fetchOverallMonthlyPrediction, fetchPredictionGeneratedAt, fetchYearlyHistory } from "../services/consumptionAPI";
 import { getMonthlyBaselineStatus, getYearlyBaselineStatus } from "../utils/baselineStatus";
 import { hasDismissedAnalyticsBaselineWarning, markAnalyticsBaselineWarningDismissed } from "../utils/analyticsBaselineToastSession";
 import { useToast } from "../components/Toast";
@@ -43,6 +43,7 @@ export default function AnalyticsDashboard() {
   const predictiveToastId = useRef(null);
   const [refreshRevision, setRefreshRevision] = useState(0);
   const [predictionGeneratedAt, setPredictionGeneratedAt] = useState(null);
+  const [forecastStatus, setForecastStatus] = useState(null);
 
   useEffect(() => {
     if (activeTab === "descriptive") return undefined;
@@ -57,13 +58,32 @@ export default function AnalyticsDashboard() {
   useEffect(() => {
     if (activeTab !== "prediction") return undefined;
     let active = true;
-    fetchPredictionGeneratedAt()
-      .then((response) => {
+    Promise.all([
+      fetchPredictionGeneratedAt().catch(() => null),
+      fetchOverallMonthlyPrediction().catch(() => null),
+    ])
+      .then(([generatedAtResponse, predictionResponse]) => {
         if (!active) return;
-        setPredictionGeneratedAt(response?.data?.generatedAt ?? response?.generatedAt ?? null);
+        setPredictionGeneratedAt(generatedAtResponse?.data?.generatedAt ?? generatedAtResponse?.generatedAt ?? null);
+        const prediction = predictionResponse?.data?.data ?? predictionResponse?.data ?? predictionResponse;
+        const coverage = prediction?.readingCoverage;
+        const recorded = Number(coverage?.recorded);
+        const expected = Number(coverage?.expected);
+        setForecastStatus(
+          Number.isInteger(recorded) && Number.isInteger(expected)
+            ? {
+                complete: prediction?.forecastStatus === "complete" || coverage?.complete === true,
+                expected,
+                recorded,
+              }
+            : null,
+        );
       })
       .catch(() => {
-        if (active) setPredictionGeneratedAt(null);
+        if (active) {
+          setPredictionGeneratedAt(null);
+          setForecastStatus(null);
+        }
       });
     return () => {
       active = false;
@@ -200,6 +220,13 @@ export default function AnalyticsDashboard() {
                 <span className="mt-1 block font-semibold">
                   Forecast generated: {formatAnalyticsGeneratedAt(predictionGeneratedAt)}.
                 </span>
+                {forecastStatus && (
+                  <span className="block font-semibold">
+                    Forecast status: {forecastStatus.complete
+                      ? "Complete"
+                      : `Preliminary · ${forecastStatus.recorded} of ${forecastStatus.expected} readings recorded`}
+                  </span>
+                )}
               </p>
             </div>
           </div>

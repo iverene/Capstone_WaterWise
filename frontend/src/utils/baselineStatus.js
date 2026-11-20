@@ -18,7 +18,7 @@ export function getMonthlyBaselineStatus(count, history = [], context = "predict
     title: context === "recommendation" ? "Recommendation — low confidence" : "Monthly forecast — low confidence",
     message: monthlyCount === 0
       ? `No monthly history recorded yet. ${context === "recommendation" ? "Recommendations" : "Monthly forecasts"} need ${MIN_BASELINE_MONTHS} months of readings before they are reliable.`
-      : `Only ${monthlyCount} of the required ${MIN_BASELINE_MONTHS} months have recorded consumption data. Add at least ${missing} more month${missing === 1 ? "" : "s"} of valid records to improve ${scopeNoun} reliability.`,
+      : `Only ${monthlyCount} of the recommended ${MIN_BASELINE_MONTHS} months have recorded consumption data. Add at least ${missing} more month${missing === 1 ? "" : "s"} of valid records to improve ${scopeNoun} reliability.`,
   };
 }
 
@@ -78,6 +78,6 @@ export function getYearlyBaselineStatus(count, history = [], context = "predicti
     title: context === "recommendation" ? "Recommendation — low confidence" : "Yearly forecast — low confidence",
     message: yearlyCount === 0
       ? `No yearly history recorded yet. ${context === "recommendation" ? "Yearly recommendations" : "Yearly forecasts"} need ${MIN_BASELINE_YEARS} years of readings before they are reliable.`
-      : `Only ${yearlyCount} of the required ${MIN_BASELINE_YEARS} years has recorded data. Add historical records from another year to improve ${scopeNoun} reliability.`,
+      : `Only ${yearlyCount} of the recommended ${MIN_BASELINE_YEARS} years has recorded data. Add historical records from another year to improve ${scopeNoun} reliability.`,
   };
 }

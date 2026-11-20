@@ -11,6 +11,7 @@ import {
   fetchAllPuroksYearlyHistory,
   fetchConsumptionRanking,
   fetchMonthlyHistory,
+  fetchOverallMonthlyPrediction,
   fetchYearlyHistory,
 } from "../services/consumptionAPI";
 import { fetchAllRecommendations, fetchRecommendationGeneratedAt } from "../services/recommendationAPI";
@@ -172,6 +173,7 @@ export default function RecommendationSection() {
   const baselineToastMessage = useRef(null);
   const [expandedPurok, setExpandedPurok] = useState(null);
   const [recommendationGeneratedAt, setRecommendationGeneratedAt] = useState(null);
+  const [forecastStatus, setForecastStatus] = useState(null);
 
   const loadRecommendations = useCallback(async (signal) => {
     setLoading(true);
@@ -186,6 +188,7 @@ export default function RecommendationSection() {
         overallMonthlyResponse,
         overallYearlyResponse,
         generationResponse,
+        predictionResponse,
       ] = await Promise.all([
         fetchAllRecommendations({ signal }),
         fetchConsumptionRanking({ signal }).catch(() => null),
@@ -194,6 +197,7 @@ export default function RecommendationSection() {
         fetchMonthlyHistory().catch(() => null),
         fetchYearlyHistory().catch(() => null),
         fetchRecommendationGeneratedAt({ signal }).catch(() => null),
+        fetchOverallMonthlyPrediction().catch(() => null),
       ]);
       setRecommendations({
         ...EMPTY_RECOMMENDATIONS,
@@ -201,6 +205,19 @@ export default function RecommendationSection() {
       });
       setRecommendationGeneratedAt(
         generationResponse?.data?.generatedAt ?? generationResponse?.generatedAt ?? null,
+      );
+      const prediction = predictionResponse?.data?.data ?? predictionResponse?.data ?? predictionResponse;
+      const predictionCoverage = prediction?.readingCoverage;
+      const recorded = Number(predictionCoverage?.recorded);
+      const expected = Number(predictionCoverage?.expected);
+      setForecastStatus(
+        Number.isInteger(recorded) && Number.isInteger(expected)
+          ? {
+              complete: prediction?.forecastStatus === "complete" || predictionCoverage?.complete === true,
+              expected,
+              recorded,
+            }
+          : null,
       );
       const rankingData = rankingResponse?.data?.ranking ?? rankingResponse?.data ?? rankingResponse ?? [];
       setRankEntries(
@@ -231,6 +248,7 @@ export default function RecommendationSection() {
         setRankEntries([]);
         setPeriodConsumption({ monthly: {}, yearly: {} });
         setRecommendationGeneratedAt(null);
+        setForecastStatus(null);
         setErrorMessage(
           error.response?.data?.message ??
             "Unable to load recommendations.",
@@ -254,6 +272,12 @@ export default function RecommendationSection() {
   const overall = period === "monthly"
     ? recommendations.overallMonthly
     : recommendations.overallYearly;
+  const forecastStatusLabel = period === "monthly"
+    && forecastStatus
+    ? forecastStatus.complete
+      ? "Complete"
+      : `Preliminary · ${forecastStatus.recorded} of ${forecastStatus.expected} readings recorded`
+    : null;
   const baselineStatus = period === "monthly"
     ? (baselineMonthlyCount === null ? null : getMonthlyBaselineStatus(baselineMonthlyCount, baselineMonthlyHistory, "recommendation"))
     : (baselineYearlyCount === null ? null : getYearlyBaselineStatus(baselineYearlyCount, baselineYearlyHistory, "recommendation"));
@@ -354,6 +378,11 @@ export default function RecommendationSection() {
             <span className="mt-1 block font-semibold">
               Recommendations generated: {formatAnalyticsGeneratedAt(recommendationGeneratedAt)}.
             </span>
+            {forecastStatusLabel && (
+              <span className="block font-semibold">
+                Forecast status: {forecastStatusLabel}
+              </span>
+            )}
           </p>
         </div>
       </div>
