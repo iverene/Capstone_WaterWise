@@ -14,6 +14,7 @@ const ACCOUNT_SOURCES = [
 // check. This is a fixed bcrypt hash of a non-user sentinel and is never used
 // to authenticate an account.
 const DUMMY_PASSWORD_HASH = "$2b$12$YOuPgBGIYmQGpdZYTzwhdOd/JavqXxHXRs//xfYeH60HQkfwH157S";
+const BCRYPT_HASH_PATTERN = /^\$2[aby]\$\d{2}\$/;
 const GENERIC_LOGIN_ERROR = "Invalid email/username or password.";
 const MINIMUM_FAILED_LOGIN_MS = 750;
 
@@ -63,15 +64,14 @@ const findAccount = async (table, identifier) => {
   return usernameResult.data;
 };
 
+export const passwordMatchesStoredHash = async (password, storedPassword) => {
+  const stored = String(storedPassword ?? "");
+  return BCRYPT_HASH_PATTERN.test(stored) && bcrypt.compare(password, stored);
+};
+
 const verifyAndUpgradePassword = async (_table, account, password) => {
   const storedPassword = String(account.password ?? "");
-  const isBcryptHash = /^\$2[aby]\$\d{2}\$/.test(storedPassword);
-
-  if (!isBcryptHash) {
-    return false;
-  }
-
-  return bcrypt.compare(password, storedPassword);
+  return passwordMatchesStoredHash(password, storedPassword);
 };
 
 export async function authenticateAccount(identifier, password) {
@@ -236,6 +236,13 @@ export async function resetAccountPassword({ accountId, password, role }) {
     .maybeSingle();
   if (findError) throw new Error(`Failed to check account: ${findError.message}`);
   if (!account) return false;
+
+  if (await passwordMatchesStoredHash(password, account.password)) {
+    const error = new Error("Your new password must be different from your current password.");
+    error.statusCode = 400;
+    error.field = "password";
+    throw error;
+  }
 
   const hashedPassword = await bcrypt.hash(password, 10);
   const { error } = await supabase
