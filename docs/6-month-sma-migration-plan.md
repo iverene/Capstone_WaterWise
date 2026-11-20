@@ -120,6 +120,8 @@ Update `backend/services/recommendationServices.js` so recommendations receive:
 
 - the trusted SMA forecast;
 - the exact six periods used;
+- the historical baseline calculated from every completed monthly record, not only the six SMA inputs;
+- the numerical difference between the all-history average and the six-month SMA forecast;
 - the displayed forecast target;
 - current reading coverage and the pending next target;
 - historical and scheduled event context.
@@ -131,7 +133,6 @@ Gemini calculates the SMA forecast and then generates operational explanations a
 Update `frontend/src/pages/analyticsDashboard.jsx` and the monthly forecast cards and charts to display:
 
 - the forecast target month;
-- `Forecast method: 6-month SMA`;
 - the six completed months used;
 - the next target's `Pending` status and reading coverage;
 - an insufficient-history notice when fewer than six completed months are available.

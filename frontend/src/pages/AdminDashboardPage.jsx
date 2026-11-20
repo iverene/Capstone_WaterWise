@@ -66,7 +66,7 @@ function PurokAxisTick({ x, y, payload, series }) {
       </text>
       {entry && !entry.hasRecords && (
         <text fill="#94a3b8" fontSize={9} textAnchor="end" x={0} y={10}>
-          No consumption yet
+          No consumption
         </text>
       )}
     </g>
@@ -114,7 +114,6 @@ export default function AdminDashboardPage() {
     : null;
   const hasBillingStatus = metrics?.billingStatus.some((entry) => Number(entry.value) > 0) ?? false;
   const hasConsumptionSeries = metrics?.consumptionSeries.some((entry) => Number.isFinite(entry.cubicMeters)) ?? false;
-  const hasPurokConsumption = metrics?.purokTop.some((entry) => entry.hasRecords) ?? false;
   const billingStatusData = hasBillingStatus
     ? metrics.billingStatus
     : [{ name: "No billing", value: 1 }];
@@ -265,7 +264,7 @@ export default function AdminDashboardPage() {
             </ChartCard>
 
             <ChartCard badge={metrics.currentMonthLabel} chartClassName="h-60" title="Consumption by Purok">
-              {hasPurokConsumption ? <ResponsiveContainer height="100%" width="100%">
+              <ResponsiveContainer height="100%" width="100%">
                 <BarChart data={metrics.purokTop} layout="vertical" margin={{ bottom: 0, left: 0, right: 40, top: 0 }}>
                   <XAxis axisLine={false} tick={{ fill: "#64748b", fontSize: 11 }} tickFormatter={compactCubicMeters} tickLine={false} type="number" />
                   <YAxis axisLine={false} dataKey="purok" interval={0} tick={(props) => <PurokAxisTick {...props} series={metrics.purokTop} />} tickLine={false} type="category" width={132} />
@@ -273,11 +272,7 @@ export default function AdminDashboardPage() {
                   <Bar background={{ fill: "#f1f5f9", radius: 7 }} barSize={14} dataKey="cubicMeters" fill="#0284c7" name="Consumption" radius={[7, 7, 7, 7]}>
                   </Bar>
                 </BarChart>
-              </ResponsiveContainer> : (
-                <div className="flex h-full items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 px-5 text-center text-sm text-slate-500">
-                  No consumption readings recorded this month.
-                </div>
-              )}
+              </ResponsiveContainer>
             </ChartCard>
           </div>
         </>

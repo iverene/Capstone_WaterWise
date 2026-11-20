@@ -267,7 +267,7 @@ export default function AnalyticsDashboard() {
             <div className="min-w-0 flex-1">
               <p className="font-bold">Use forecasts as planning estimates</p>
               <p className="mt-1 leading-6 text-sky-800">
-                Forecasts are generated after the monthly reading cycle is completed. A daily recovery check at 12:15 AM retries any missed or failed analysis.
+                Forecasts become available after the monthly reading cycle is completed. While the current cycle is incomplete, the next forecast remains pending and the latest completed forecast stays visible.
                 <span className="mt-1 block font-semibold">
                   Forecast generated: {formatAnalyticsGeneratedAt(predictionGeneratedAt)}.
                 </span>

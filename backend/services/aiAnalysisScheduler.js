@@ -71,10 +71,12 @@ export async function runAiRecoveryCheck() {
       && prediction?.targetPeriod === context.targetPeriod
     ));
   const recommendationsCurrent = overallRecommendation?.targetPeriod === context.targetPeriod
+    && overallRecommendation?.baselineMethod === "all-completed-months-average"
     && Array.isArray(purokRecommendations)
     && purokRecommendations.length > 0
     && purokRecommendations.every((recommendation) => (
       recommendation?.targetPeriod === context.targetPeriod
+      && recommendation?.baselineMethod === "all-completed-months-average"
     ));
   if (overallCurrent && puroksCurrent && recommendationsCurrent) {
     return {
