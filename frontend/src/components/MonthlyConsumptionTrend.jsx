@@ -18,7 +18,7 @@ import {
 } from "../services/consumptionAPI";
 import LoadingSkeleton from "./LoadingSkeleton";
 import ChartTooltip from "./ChartTooltip";
-import { formatYearMonth } from "../utils/chartPeriod";
+import { formatYearMonth, shortMonthLabel } from "../utils/chartPeriod";
 
 const MONTH_ORDER = [
   "january",
@@ -116,7 +116,7 @@ function MonthlyConsumptionTrend() {
               if (!Number.isFinite(consumption)) return null;
               return {
                 consumption,
-                month: formatMonthLabel(formatYearMonth(record?.period)),
+                month: shortMonthLabel(record?.period),
                 predicted: null,
               };
             })
@@ -157,7 +157,7 @@ function MonthlyConsumptionTrend() {
       const finalData = [
         ...connectedHistory,
         {
-          month: formatMonthLabel(predictionMonth),
+          month: predictionMonth,
           consumption: null,
           predicted: predictedValue,
           isPrediction: true,
@@ -302,23 +302,6 @@ function MonthlyConsumptionTrend() {
       )}
     </section>
   );
-}
-
-function formatMonthLabel(value) {
-  const normalized = String(value ?? "").toLowerCase();
-
-  const matchedMonthIndex = MONTH_ORDER.findIndex((month) =>
-    normalized.includes(month),
-  );
-
-  if (matchedMonthIndex >= 0) {
-    const year = String(value ?? "").match(/(19|20)\d{2}/)?.[0];
-    return year
-      ? `${MONTH_LABELS[matchedMonthIndex]} '${year.slice(2)}`
-      : MONTH_LABELS[matchedMonthIndex];
-  }
-
-  return value || "Next Month";
 }
 
 export default MonthlyConsumptionTrend;

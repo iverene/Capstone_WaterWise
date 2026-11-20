@@ -175,6 +175,7 @@ export default function RecommendationSection() {
   const [collapsedPuroks, setCollapsedPuroks] = useState(() => new Set());
   const [recommendationGeneratedAt, setRecommendationGeneratedAt] = useState(null);
   const [forecastStatus, setForecastStatus] = useState(null);
+  const [reviewNoticeExpanded, setReviewNoticeExpanded] = useState(true);
 
   const loadRecommendations = useCallback(async (signal) => {
     setLoading(true);
@@ -382,20 +383,37 @@ export default function RecommendationSection() {
     <section
       data-testid="recommendation-section"
     >
-      <div className="flex items-start gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
-        <BrainCircuit aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
-        <div>
-          <p className="font-bold">Human review required</p>
-          <p className="mt-1 leading-6 text-emerald-800">
-            Recommendations use completed consumption history, the stored forecast, and relevant event context. They support administrative planning and never automatically change service operations.
-            <span className="mt-1 block font-semibold">
-              Recommendations generated: {formatAnalyticsGeneratedAt(recommendationGeneratedAt)}.
-            </span>
-            {forecastStatusLabels.map((label) => (
-              <span className="block font-semibold" key={label}>{label}</span>
-            ))}
+      <div className={`flex gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 text-sm text-emerald-900 ${reviewNoticeExpanded ? "items-start py-4" : "items-center py-3"}`}>
+        <BrainCircuit aria-hidden="true" className={`h-5 w-5 shrink-0 text-emerald-700 ${reviewNoticeExpanded ? "mt-0.5" : ""}`} />
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-bold leading-5">Human review required</p>
+          <p
+            className="mt-1 leading-6 text-emerald-800"
+            hidden={!reviewNoticeExpanded}
+            id="recommendation-review-details"
+          >
+              Recommendations use completed consumption history, the stored forecast, and relevant event context. They support administrative planning and never automatically change service operations.
+              <span className="mt-1 block font-semibold">
+                Recommendations generated: {formatAnalyticsGeneratedAt(recommendationGeneratedAt)}.
+              </span>
+              {forecastStatusLabels.map((label) => (
+                <span className="block font-semibold" key={label}>{label}</span>
+              ))}
           </p>
         </div>
+        <button
+          aria-controls="recommendation-review-details"
+          aria-expanded={reviewNoticeExpanded}
+          aria-label={reviewNoticeExpanded ? "Collapse recommendation information" : "Expand recommendation information"}
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-emerald-800 transition hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+          onClick={() => setReviewNoticeExpanded((expanded) => !expanded)}
+          type="button"
+        >
+          <ChevronDown
+            aria-hidden="true"
+            className={`h-5 w-5 transition-transform ${reviewNoticeExpanded ? "rotate-180" : ""}`}
+        />
+        </button>
       </div>
 
       <div className="mt-6 flex flex-wrap items-end justify-between gap-4">

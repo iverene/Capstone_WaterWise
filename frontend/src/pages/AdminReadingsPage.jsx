@@ -161,13 +161,13 @@ export default function AdminReadingsPage() {
 
       <div
         aria-label="Meter reading table controls"
-        className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center xl:flex-nowrap"
+        className="grid grid-cols-1 gap-3 sm:grid-cols-3 xl:grid-cols-[minmax(20rem,1fr)_12rem_14rem_13rem] xl:items-center"
         role="search"
       >
-        <Search ariaLabel="Search consumption readings by consumer name" className="w-full sm:basis-full xl:min-w-80 xl:flex-1 xl:basis-auto" onValueChange={setQuery} placeholder="Search consumer name" value={query} />
-        <Filter ariaLabel="Filter by purok" className="w-full sm:w-48" onValueChange={setPurok} options={[{ label: "All puroks", value: "all" }, ...[1, 2, 3, 4, 5, 6].map((number) => ({ label: `Purok ${number}`, value: `Purok ${number}` }))]} value={purok} />
-        <Filter ariaLabel="Filter by reading month" className="w-full sm:w-48" onValueChange={setMonth} options={monthOptions.map((option) => ({ label: formatMonthLabel(option), value: option }))} value={activeMonth} />
-        <Filter ariaLabel="Filter by reading status" className="w-full sm:w-48" onValueChange={setReadingStatus} options={[{ label: "All statuses", value: "all" }, { label: "No reading yet", value: "pending" }, { label: "Recorded", value: "recorded" }]} value={readingStatus} />
+        <Search ariaLabel="Search consumption readings by consumer name" className="w-full sm:col-span-3 xl:col-span-1" onValueChange={setQuery} placeholder="Search consumer name" value={query} />
+        <Filter ariaLabel="Filter by purok" className="w-full" onValueChange={setPurok} options={[{ label: "All puroks", value: "all" }, ...[1, 2, 3, 4, 5, 6].map((number) => ({ label: `Purok ${number}`, value: `Purok ${number}` }))]} value={purok} />
+        <Filter ariaLabel="Filter by reading month" className="w-full" onValueChange={setMonth} options={monthOptions.map((option) => ({ label: formatMonthLabel(option), value: option }))} value={activeMonth} />
+        <Filter ariaLabel="Filter by reading status" className="w-full" onValueChange={setReadingStatus} options={[{ label: "All statuses", value: "all" }, { label: "No reading yet", value: "pending" }, { label: "Recorded", value: "recorded" }]} value={readingStatus} />
       </div>
 
       {error && <div className="flex items-center justify-between gap-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700" role="alert"><span>{error}</span><button className="font-bold underline" onClick={loadReadings} type="button">Try again</button></div>}

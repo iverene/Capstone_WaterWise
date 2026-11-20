@@ -19,7 +19,7 @@ import {
   fetchAllPuroksYearlyHistory,
   fetchAllPuroksYearlyPrediction,
 } from "../services/consumptionAPI";
-import { formatYearMonth, manilaCalendar, monthBuckets, monthBucketsBefore, parseYearMonth, yearBuckets } from "../utils/chartPeriod";
+import { formatYearMonth, manilaCalendar, monthBuckets, monthBucketsBefore, parseYearMonth, shortMonthLabel, yearBuckets } from "../utils/chartPeriod";
 import ChartTooltip from "./ChartTooltip";
 import LoadingSkeleton from "./LoadingSkeleton";
 
@@ -200,8 +200,8 @@ function PerPurokConsumptionTrend() {
                   if (!Number.isFinite(consumption)) return null;
                   return {
                     consumption,
-                    label: formatYearMonth(record?.period),
-                    month: formatYearMonth(record?.period),
+                    label: shortMonthLabel(record?.period),
+                    month: shortMonthLabel(record?.period),
                     predicted: null,
                     year: Number(String(record?.period ?? "").slice(0, 4)),
                   };
@@ -530,7 +530,7 @@ h-60
                         margin={{
                           top: 10,
                           right: 12,
-                          left: -20,
+                          left: 0,
                           bottom: 0,
                         }}
                       >
@@ -548,7 +548,7 @@ h-60
                           tickLine={false}
                           tick={{ fill: "#64748b", fontSize: 11 }}
                           tickFormatter={(value) => formatConsumption(value)}
-                          width={44}
+                          width={52}
                         />
 
                         <Tooltip content={<ChartTooltip hideConnectedPrediction unit="" valueFormatter={(value) => `${formatConsumption(value)} m³`} />} cursor={{ stroke: "#bae6fd" }} />
