@@ -193,25 +193,44 @@ function PerPurokConsumptionTrend() {
         const anchorYear = Number(purokHistory?.latestYear) || manilaCalendar().year;
         let windowHistory;
         if (period === "Monthly") {
-          const targetPeriod = purokPrediction?.targetPeriod ?? predictionList[0]?.targetPeriod;
-          const targetBuckets = monthBucketsBefore(targetPeriod, 6);
-          const buckets = targetBuckets.length ? targetBuckets : monthBuckets({ count: 6 });
-          const totals = new Map(buckets.map((bucket) => [bucket.key, null]));
-          for (const record of normalizedHistory) {
-            const position = parseYearMonth(record?.month ?? record?.label, anchorYear);
-            if (!position || position.monthIndex < 0) continue;
-            const key = `${position.year ?? anchorYear}-${String(position.monthIndex + 1).padStart(2, "0")}`;
-            if (totals.has(key)) {
-              totals.set(key, Number(totals.get(key) ?? 0) + Number(record.consumption ?? 0));
+          const smaInputs = Array.isArray(purokPrediction?.historicalInputs)
+            ? purokPrediction.historicalInputs
+                .map((record) => {
+                  const consumption = Number(record?.consumption);
+                  if (!Number.isFinite(consumption)) return null;
+                  return {
+                    consumption,
+                    label: formatYearMonth(record?.period),
+                    month: formatYearMonth(record?.period),
+                    predicted: null,
+                    year: Number(String(record?.period ?? "").slice(0, 4)),
+                  };
+                })
+                .filter(Boolean)
+            : [];
+          if (smaInputs.length > 0) {
+            windowHistory = smaInputs;
+          } else {
+            const targetPeriod = purokPrediction?.targetPeriod ?? predictionList[0]?.targetPeriod;
+            const targetBuckets = monthBucketsBefore(targetPeriod, 6);
+            const buckets = targetBuckets.length ? targetBuckets : monthBuckets({ count: 6 });
+            const totals = new Map(buckets.map((bucket) => [bucket.key, null]));
+            for (const record of normalizedHistory) {
+              const position = parseYearMonth(record?.month ?? record?.label, anchorYear);
+              if (!position || position.monthIndex < 0) continue;
+              const key = `${position.year ?? anchorYear}-${String(position.monthIndex + 1).padStart(2, "0")}`;
+              if (totals.has(key)) {
+                totals.set(key, Number(totals.get(key) ?? 0) + Number(record.consumption ?? 0));
+              }
             }
+            windowHistory = buckets.map((bucket) => ({
+              consumption: totals.get(bucket.key),
+              label: bucket.label,
+              month: bucket.label,
+              predicted: null,
+              year: bucket.year,
+            }));
           }
-          windowHistory = buckets.map((bucket) => ({
-            consumption: totals.get(bucket.key),
-            label: bucket.label,
-            month: bucket.label,
-            predicted: null,
-            year: bucket.year,
-          }));
         } else {
           const buckets = yearBuckets(6);
           const totals = new Map(buckets.map((bucket) => [bucket.key, 0]));

@@ -7,9 +7,15 @@ import Filter from "./Filter";
 import LoadingSkeleton from "./LoadingSkeleton";
 
 const unwrap = (response) => response?.data?.data ?? response?.data ?? response ?? [];
-const value = (record) => Number(record?.consumption ?? record?.totalConsumption ?? record?.total_consumption ?? record?.value ?? 0);
+const value = (record) => {
+  const rawValue = record?.consumption ?? record?.totalConsumption ?? record?.total_consumption ?? record?.value;
+  if (rawValue === null || rawValue === undefined || rawValue === "") return null;
+  const numericValue = Number(rawValue);
+  return Number.isFinite(numericValue) ? numericValue : null;
+};
 
 function HistoryGraph({ data, dataKey, fillId, title, yearFilter = null }) {
+  const hasRecordedData = data.some((entry) => Number.isFinite(entry?.consumption));
   return (
     <article className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
       <div className="flex items-center justify-between gap-3">
@@ -17,15 +23,19 @@ function HistoryGraph({ data, dataKey, fillId, title, yearFilter = null }) {
         {yearFilter}
       </div>
       <div className="mt-3 h-64">
-        <ResponsiveContainer height="100%" width="100%">
+        {hasRecordedData ? <ResponsiveContainer height="100%" width="100%">
           <AreaChart data={data} margin={{ bottom: 0, left: 0, right: 0, top: 8 }}>
             <defs><linearGradient id={fillId} x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#0284C7" stopOpacity={0.35} /><stop offset="100%" stopColor="#0284C7" stopOpacity={0.02} /></linearGradient></defs>
             <XAxis axisLine={false} dataKey={dataKey} tick={{ fill: "#64748b", fontSize: 12 }} tickLine={false} />
             <YAxis axisLine={false} tick={{ fill: "#64748b", fontSize: 11 }} tickFormatter={(value) => Number(value).toLocaleString("en-PH", { maximumFractionDigits: 0 })} tickLine={false} width={44} />
             <Tooltip content={<ChartTooltip unit="" valueFormatter={(entry) => `${Number(entry ?? 0).toLocaleString("en-PH", { maximumFractionDigits: 2 })} m³`} />} cursor={{ stroke: "#bae6fd" }} />
-            <Area activeDot={{ fill: "#0284C7", r: 4, strokeWidth: 0 }} dataKey="consumption" dot={{ fill: "#0284C7", r: 3, stroke: "#ffffff", strokeWidth: 2 }} fill={`url(#${fillId})`} name="Historical Consumption" stroke="#0284C7" strokeWidth={2.5} type="monotone" />
+            <Area activeDot={{ fill: "#0284C7", r: 4, strokeWidth: 0 }} connectNulls={false} dataKey="consumption" dot={{ fill: "#0284C7", r: 3, stroke: "#ffffff", strokeWidth: 2 }} fill={`url(#${fillId})`} name="Historical Consumption" stroke="#0284C7" strokeWidth={2.5} type="monotone" />
           </AreaChart>
-        </ResponsiveContainer>
+        </ResponsiveContainer> : (
+          <div className="flex h-full items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 px-5 text-center text-sm text-slate-500">
+            No recorded consumption data.
+          </div>
+        )}
       </div>
     </article>
   );
@@ -57,8 +67,8 @@ export default function HistoricalConsumptionGraphs() {
         }
         const dataYear = selectedYear || (yearlyYears.length > 0 ? Math.max(...yearlyYears) : manilaCalendar().year);
         const monthlyRecords = unwrap(monthlyResponse);
-        // Zero-filled calendar continuity for elapsed months only: months
-        // that haven't happened yet are cut off, never rendered as zero.
+        // Preserve calendar continuity for elapsed months, but leave periods
+        // without readings as null so they render as missing data, not zero.
         // A series with no records at all stays empty (not a flat zero line).
         const { year: currentYearOnly, monthIndex: currentMonthIndex } = manilaCalendar();
         const currentKey = `${currentYearOnly}-${String(currentMonthIndex + 1).padStart(2, "0")}`;

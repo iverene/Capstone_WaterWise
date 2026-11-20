@@ -7,6 +7,7 @@ import {
   readPerPurokYearlyPrediction,
   readPredictionGeneratedAt,
 } from "../services/predictionServices.js";
+import { runScheduledAiAnalysis } from "../services/aiAnalysisScheduler.js";
 
 const sendPrediction = async (res, service, errorLabel, fallbackMessage) => {
   try {
@@ -95,3 +96,22 @@ export const getAllPuroksYearlyPrediction = async (req, res) =>
     "All puroks yearly prediction retrieval error",
     "Failed to retrieve the stored all-puroks yearly predictions."
   );
+
+export const retryAiAnalysis = async (req, res) => {
+  try {
+    const result = await runScheduledAiAnalysis();
+    return res.status(200).json({
+      success: true,
+      data: result,
+      message: result?.skipped
+        ? result.reason
+        : "AI forecast and recommendations were refreshed successfully.",
+    });
+  } catch (error) {
+    console.error("Manual AI analysis retry error:", error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || "Failed to refresh the AI forecast and recommendations.",
+    });
+  }
+};

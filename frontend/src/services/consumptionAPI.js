@@ -2,6 +2,7 @@ import apiClient from "./apiClient";
 
 const consumptionAPI = {
   get: (path, options) => apiClient.get(`/consumption${path}`, options),
+  post: (path, data, options) => apiClient.post(`/consumption${path}`, data, options),
 };
 
 //Get Consumption Ranking
@@ -88,6 +89,11 @@ export const fetchOverallConsumptionHistory =
 
 export const fetchPredictionGeneratedAt = async () => {
   const response = await consumptionAPI.get("/prediction/generated-at");
+  return response.data;
+};
+
+export const retryAiAnalysis = async () => {
+  const response = await consumptionAPI.post("/prediction/retry");
   return response.data;
 };
 

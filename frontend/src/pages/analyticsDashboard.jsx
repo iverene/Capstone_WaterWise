@@ -1,4 +1,4 @@
-import { Info } from "lucide-react";
+import { Info, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import AnalyticsDescriptivePanel from "../components/AnalyticsDescriptivePanel";
@@ -10,13 +10,15 @@ import MonthlyConsumptionTrend from "../components/MonthlyConsumptionTrend";
 import YearlyConsumptionTrend from "../components/YearlyConsumptionTrend";
 import PerPurokConsumptionTrend from "../components/PerPurokConsumptionTrend";
 import RecommendationSection from "../components/RecommendationSection";
-import { fetchMonthlyHistory, fetchOverallMonthlyPrediction, fetchPredictionGeneratedAt, fetchYearlyHistory } from "../services/consumptionAPI";
+import { fetchMonthlyHistory, fetchOverallMonthlyPrediction, fetchPredictionGeneratedAt, fetchYearlyHistory, retryAiAnalysis } from "../services/consumptionAPI";
 import { getMonthlyBaselineStatus, getYearlyBaselineStatus } from "../utils/baselineStatus";
 import { hasDismissedAnalyticsBaselineWarning, markAnalyticsBaselineWarningDismissed } from "../utils/analyticsBaselineToastSession";
 import { useToast } from "../components/Toast";
 import PageHeader from "../components/PageHeader";
 import AiStatusNotice from "../components/AiStatusNotice";
 import { formatAnalyticsGeneratedAt } from "../utils/analyticsGeneratedAt";
+import { formatYearMonth } from "../utils/chartPeriod";
+import apiClient from "../services/apiClient";
 
 const TABS = [
   {
@@ -44,6 +46,8 @@ export default function AnalyticsDashboard() {
   const [refreshRevision, setRefreshRevision] = useState(0);
   const [predictionGeneratedAt, setPredictionGeneratedAt] = useState(null);
   const [forecastStatus, setForecastStatus] = useState(null);
+  const [retryingAiAnalysis, setRetryingAiAnalysis] = useState(false);
+  const [showAiRetry, setShowAiRetry] = useState(false);
 
   useEffect(() => {
     if (activeTab === "descriptive") return undefined;
@@ -61,20 +65,38 @@ export default function AnalyticsDashboard() {
     Promise.all([
       fetchPredictionGeneratedAt().catch(() => null),
       fetchOverallMonthlyPrediction().catch(() => null),
+      apiClient.get("/admin/dashboard/ai-status").catch(() => null),
     ])
-      .then(([generatedAtResponse, predictionResponse]) => {
+      .then(([generatedAtResponse, predictionResponse, aiStatusResponse]) => {
         if (!active) return;
         setPredictionGeneratedAt(generatedAtResponse?.data?.generatedAt ?? generatedAtResponse?.generatedAt ?? null);
-        const prediction = predictionResponse?.data?.data ?? predictionResponse?.data ?? predictionResponse;
+        const prediction = predictionResponse?.success === true
+          ? predictionResponse.data
+          : predictionResponse?.data?.data ?? predictionResponse?.data ?? predictionResponse;
+        const aiStatus = aiStatusResponse?.data?.data;
         const coverage = prediction?.readingCoverage;
         const recorded = Number(coverage?.recorded);
         const expected = Number(coverage?.expected);
+        const staleCompletedPeriod = coverage?.complete === true
+          && prediction?.targetPeriod === coverage?.period;
+        setShowAiRetry(
+          aiStatus?.state === "unavailable"
+          || prediction === null
+          || prediction === undefined
+          || staleCompletedPeriod,
+        );
         setForecastStatus(
-          Number.isInteger(recorded) && Number.isInteger(expected)
+          prediction
             ? {
-                complete: prediction?.forecastStatus === "complete" || coverage?.complete === true,
-                expected,
-                recorded,
+                expected: Number.isInteger(expected) ? expected : null,
+                forecastStatus: prediction?.forecastStatus ?? null,
+                method: prediction?.method ?? null,
+                nextForecastStatus: prediction?.nextForecastStatus ?? null,
+                nextTargetLabel: prediction?.nextTargetLabel || formatYearMonth(prediction?.nextTargetPeriod),
+                periodsUsed: Array.isArray(prediction?.periodsUsed) ? prediction.periodsUsed : [],
+                readingPeriod: coverage?.period ?? null,
+                recorded: Number.isInteger(recorded) ? recorded : null,
+                targetLabel: prediction?.targetLabel || formatYearMonth(prediction?.targetPeriod),
               }
             : null,
         );
@@ -83,6 +105,7 @@ export default function AnalyticsDashboard() {
         if (active) {
           setPredictionGeneratedAt(null);
           setForecastStatus(null);
+          setShowAiRetry(false);
         }
       });
     return () => {
@@ -151,6 +174,34 @@ export default function AnalyticsDashboard() {
     requestAnimationFrame(() => document.getElementById(`analytics-tab-${TABS[nextIndex].id}`)?.focus());
   };
 
+  const handleRetryAiAnalysis = async () => {
+    if (retryingAiAnalysis) return;
+    setRetryingAiAnalysis(true);
+    try {
+      const response = await retryAiAnalysis();
+      const result = response?.data;
+      if (result?.skipped) {
+        toast.info("AI analysis already running", response?.message || result?.reason, {
+          key: "ai-analysis-retry",
+        });
+      } else {
+        toast.success("AI analysis refreshed", response?.message || "The forecast and recommendations are now up to date.", {
+          key: "ai-analysis-retry",
+        });
+      }
+      setRefreshRevision((revision) => revision + 1);
+    } catch (error) {
+      setShowAiRetry(true);
+      toast.error(
+        "AI analysis retry failed",
+        error?.response?.data?.message || "Please try again. The daily recovery check will also retry any failed analysis.",
+        { key: "ai-analysis-retry" },
+      );
+    } finally {
+      setRetryingAiAnalysis(false);
+    }
+  };
+
   return (
     <main className="space-y-5 sm:space-y-6" data-testid="analytics-dashboard">
       <AiStatusNotice />
@@ -213,22 +264,48 @@ export default function AnalyticsDashboard() {
         >
           <div className="flex items-start gap-3 rounded-2xl border border-sky-200 bg-sky-50 p-4 text-sm text-sky-900">
             <Info aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-sky-700" />
-            <div>
+            <div className="min-w-0 flex-1">
               <p className="font-bold">Use forecasts as planning estimates</p>
               <p className="mt-1 leading-6 text-sky-800">
-                Predictions are based on recorded consumption history and update automatically every day at 12:00 AM, 12:00 PM, and 4:00 PM. New readings wait for the next scheduled analysis. Confirm unusual results against recent readings and field conditions before allocating resources.
+                Forecasts are generated after the monthly reading cycle is completed. A daily recovery check at 12:15 AM retries any missed or failed analysis.
                 <span className="mt-1 block font-semibold">
                   Forecast generated: {formatAnalyticsGeneratedAt(predictionGeneratedAt)}.
                 </span>
                 {forecastStatus && (
-                  <span className="block font-semibold">
-                    Forecast status: {forecastStatus.complete
-                      ? "Complete"
-                      : `Preliminary · ${forecastStatus.recorded} of ${forecastStatus.expected} readings recorded`}
-                  </span>
+                  <>
+                    {forecastStatus.targetLabel && (
+                      <span className="block font-semibold">
+                        Forecast displayed: {forecastStatus.targetLabel}
+                      </span>
+                    )}
+                    {forecastStatus.forecastStatus === "unavailable" && (
+                      <span className="block font-semibold">
+                        Forecast unavailable: six completed consecutive months are recommended.
+                      </span>
+                    )}
+                    {forecastStatus.nextForecastStatus === "pending" && forecastStatus.nextTargetLabel && (
+                      <span className="block font-semibold">
+                        {forecastStatus.nextTargetLabel} forecast status: Pending
+                        {forecastStatus.recorded !== null && forecastStatus.expected !== null
+                          ? ` · ${forecastStatus.recorded} of ${forecastStatus.expected} ${formatYearMonth(forecastStatus.readingPeriod)} readings recorded`
+                          : ""}
+                      </span>
+                    )}
+                  </>
                 )}
               </p>
             </div>
+            {showAiRetry && (
+              <button
+                className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-sky-300 bg-white px-3 py-2 font-bold text-sky-800 transition hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-60"
+                disabled={retryingAiAnalysis}
+                onClick={handleRetryAiAnalysis}
+                type="button"
+              >
+                <RefreshCw aria-hidden="true" className={`h-4 w-4 ${retryingAiAnalysis ? "animate-spin" : ""}`} />
+                {retryingAiAnalysis ? "Refreshing..." : "Retry AI analysis"}
+              </button>
+            )}
           </div>
 
           <section aria-label="Forecast summary" className="space-y-4">

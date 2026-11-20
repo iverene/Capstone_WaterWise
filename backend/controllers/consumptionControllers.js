@@ -20,6 +20,7 @@ import {
   invalidateConsumptionCache,
 } from "../services/consumptionCache.js";
 import { invalidateAdminDashboardCache } from "../services/adminDashboardService.js";
+import { triggerAiAnalysisAfterReading } from "../services/aiAnalysisScheduler.js";
 
 export const addConsumptionReading = async (req, res) => {
   try {
@@ -28,6 +29,17 @@ export const addConsumptionReading = async (req, res) => {
     const purok = await getConsumerPurok(consumerId);
     await invalidateConsumptionCache({ purok });
     await invalidateAdminDashboardCache();
+    void triggerAiAnalysisAfterReading()
+      .then((analysis) => {
+        if (!analysis?.skipped) {
+          console.log("Monthly readings completed; AI forecast and recommendations generated.");
+        }
+      })
+      .catch((analysisError) => {
+        // The meter reading is already committed. Keep the request successful
+        // and let the daily recovery check retry a failed AI generation.
+        console.error("Completion-triggered AI analysis failed:", analysisError.message);
+      });
 
     return res.status(201).json({
       success: true,

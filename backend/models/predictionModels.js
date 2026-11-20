@@ -61,7 +61,7 @@ export async function getConsumptionSourceVersion({ includeEvents = true } = {})
   }
 
   return {
-    signature: `history-v6:${recordCount}:${latestRecord?.id ?? 0}:${latestRecord?.updated_at ?? "empty"}:active:${activeConsumerFingerprint}:events:${eventFingerprint}`,
+    signature: `history-v7:sma-v1:${recordCount}:${latestRecord?.id ?? 0}:${latestRecord?.updated_at ?? "empty"}:active:${activeConsumerFingerprint}:events:${eventFingerprint}`,
     recordCount,
     latestConsumptionId: latestRecord?.id ?? null,
   };
@@ -77,20 +77,17 @@ export async function getReadingCoverageForPeriod(period) {
   const startDate = `${year}-${String(month).padStart(2, "0")}-01`;
   const endDateValue = new Date(Date.UTC(year, month, 1));
   const endDate = `${endDateValue.getUTCFullYear()}-${String(endDateValue.getUTCMonth() + 1).padStart(2, "0")}-01`;
-  const endTimestamp = `${endDate}T00:00:00.000Z`;
-
   const [activeResidentsResult, readingsResult] = await Promise.all([
     fetchAllPages(() => supabase
       .from("consumers")
-      .select("id")
+      .select("id, created_at")
       .eq("status", "active")
-      .lt("created_at", endTimestamp)
       .order("id", { ascending: true })),
     fetchAllPages(() => supabase
       .from("consumption")
-      .select("consumer_id")
-      .gte("reading_date", startDate)
+      .select("consumer_id, reading_date")
       .lt("reading_date", endDate)
+      .order("reading_date", { ascending: true })
       .order("consumer_id", { ascending: true })),
   ]);
 
@@ -105,6 +102,82 @@ export async function getReadingCoverageForPeriod(period) {
     );
   }
 
+  const firstReadingByResident = new Map();
+  (readingsResult.data ?? []).forEach((reading) => {
+    const consumerId = Number(reading.consumer_id);
+    const readingDate = String(reading.reading_date ?? "").slice(0, 10);
+    if (!Number.isInteger(consumerId) || !/^\d{4}-\d{2}-\d{2}$/.test(readingDate)) return;
+    if (!firstReadingByResident.has(consumerId)) {
+      firstReadingByResident.set(consumerId, readingDate);
+    }
+  });
+  const activeResidentIds = new Set(
+    (activeResidentsResult.data ?? [])
+      .filter((resident) => {
+        const consumerId = Number(resident.id);
+        const createdDate = String(resident.created_at ?? "").slice(0, 10);
+        const firstReadingDate = firstReadingByResident.get(consumerId);
+        const effectiveStart = [createdDate, firstReadingDate]
+          .filter((value) => /^\d{4}-\d{2}-\d{2}$/.test(String(value ?? "")))
+          .sort()[0];
+        return effectiveStart ? effectiveStart < endDate : false;
+      })
+      .map((resident) => Number(resident.id)),
+  );
+  const recordedResidentIds = new Set(
+    (readingsResult.data ?? [])
+      .filter((reading) => String(reading.reading_date ?? "") >= startDate)
+      .map((reading) => Number(reading.consumer_id))
+      .filter((consumerId) => activeResidentIds.has(consumerId)),
+  );
+  const expected = activeResidentIds.size;
+  const recorded = recordedResidentIds.size;
+
+  return {
+    complete: expected > 0 && recorded >= expected,
+    expected,
+    period,
+    recorded,
+  };
+}
+
+// Fast coverage check used after each newly saved reading. For the current
+// month, every active account created before the month ends is expected; no
+// historical eligibility scan is needed.
+export async function getCurrentActiveReadingCoverageForPeriod(period) {
+  if (!/^\d{4}-\d{2}$/.test(String(period ?? ""))) return null;
+  const [year, month] = String(period).split("-").map(Number);
+  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
+    return null;
+  }
+  const startDate = `${year}-${String(month).padStart(2, "0")}-01`;
+  const endDateValue = new Date(Date.UTC(year, month, 1));
+  const endDate = `${endDateValue.getUTCFullYear()}-${String(endDateValue.getUTCMonth() + 1).padStart(2, "0")}-01`;
+  const endTimestamp = `${endDate}T00:00:00.000Z`;
+  const [activeResidentsResult, readingsResult] = await Promise.all([
+    fetchAllPages(() => supabase
+      .from("consumers")
+      .select("id")
+      .eq("status", "active")
+      .lt("created_at", endTimestamp)
+      .order("id", { ascending: true })),
+    fetchAllPages(() => supabase
+      .from("consumption")
+      .select("consumer_id")
+      .gte("reading_date", startDate)
+      .lt("reading_date", endDate)
+      .order("consumer_id", { ascending: true })),
+  ]);
+  if (activeResidentsResult.error) {
+    throw predictionError(
+      `Failed to retrieve active residents for current forecast coverage: ${activeResidentsResult.error.message}`,
+    );
+  }
+  if (readingsResult.error) {
+    throw predictionError(
+      `Failed to retrieve current readings for forecast coverage: ${readingsResult.error.message}`,
+    );
+  }
   const activeResidentIds = new Set(
     (activeResidentsResult.data ?? []).map((resident) => Number(resident.id)),
   );
@@ -115,7 +188,6 @@ export async function getReadingCoverageForPeriod(period) {
   );
   const expected = activeResidentIds.size;
   const recorded = recordedResidentIds.size;
-
   return {
     complete: expected > 0 && recorded >= expected,
     expected,

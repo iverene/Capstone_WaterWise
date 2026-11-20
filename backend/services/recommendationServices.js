@@ -153,12 +153,14 @@ const recommendationContext = (historical, prediction, period) => {
     ? {
         complete: Boolean(predictionCoverage.complete),
         expected: Number(predictionCoverage.expected),
+        period: predictionCoverage.period ?? null,
         recorded: Number(predictionCoverage.recorded),
       }
     : null;
-  const forecastStatus = readingCoverage
-    ? (readingCoverage.complete ? "complete" : "preliminary")
-    : null;
+  const forecastStatus = prediction?.forecastStatus
+    ?? (readingCoverage
+      ? (readingCoverage.complete ? "complete" : "preliminary")
+      : null);
   if (period === "yearly") {
     const years = (Array.isArray(historical) ? historical : [])
       .map((record) => Number(record?.year))
@@ -175,7 +177,12 @@ const recommendationContext = (historical, prediction, period) => {
     difference,
     forecastStatus,
     forecastValue,
+    method: prediction?.method ?? null,
+    nextForecastStatus: prediction?.nextForecastStatus ?? null,
+    nextTargetLabel: prediction?.nextTargetLabel ?? null,
+    nextTargetPeriod: prediction?.nextTargetPeriod ?? null,
     percentageDifference,
+    periodsUsed: Array.isArray(prediction?.periodsUsed) ? prediction.periodsUsed : [],
     readingCoverage,
     sourcePeriod,
     targetLabel,
@@ -442,14 +449,28 @@ const normalizeStoredRecommendation = (value, { scope, purok = undefined }) => {
 const generateRecommendations = (prompt, validate) =>
   generateGeminiContent(prompt, (responseText) => validate(parseGeminiResponse(responseText)));
 
+const monthlyHistoryForForecast = (fallback, forecast) => (
+  forecast?.method === "6-month-sma"
+  && Array.isArray(forecast.historicalInputs)
+  && forecast.historicalInputs.length === 6
+    ? forecast.historicalInputs.map((record) => ({
+        consumption: Number(record.consumption),
+        month: record.period,
+        period: record.period,
+      }))
+    : fallback
+);
+
 // ==========================================
 // OVERALL MONTHLY
 // ==========================================
 
 const generateOverallMonthlyRecommendationsUncached =
   async (forecast = null) => {
-    const historical =
-      await getOverallMonthlyHistory();
+    const historical = monthlyHistoryForForecast(
+      await getOverallMonthlyHistory(),
+      forecast,
+    );
 
     if (
       !hasHistoricalData(
@@ -825,8 +846,19 @@ Expected format:
 
 const generateAllPuroksMonthlyRecommendationsUncached =
   async (forecasts = []) => {
-    const historical =
-      await getAllPuroksMonthlyHistory();
+    const storedHistorical = await getAllPuroksMonthlyHistory();
+    const forecastMap = new Map(
+      (Array.isArray(forecasts) ? forecasts : [])
+        .filter((item) => item?.purok)
+        .map((item) => [item.purok, item]),
+    );
+    const historical = storedHistorical.map((item) => ({
+      ...item,
+      historical: monthlyHistoryForForecast(
+        item.historical,
+        forecastMap.get(item.purok),
+      ),
+    }));
 
     if (
       !hasHistoricalData(
@@ -842,11 +874,6 @@ const generateAllPuroksMonthlyRecommendationsUncached =
           (item) => item.purok
         )
         .filter(Boolean);
-    const forecastMap = new Map(
-      (Array.isArray(forecasts) ? forecasts : [])
-        .filter((item) => item?.purok)
-        .map((item) => [item.purok, item]),
-    );
     const contextByPurok = Object.fromEntries(
       historical.map((item) => [
         item.purok,
