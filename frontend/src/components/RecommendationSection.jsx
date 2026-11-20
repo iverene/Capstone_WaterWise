@@ -387,7 +387,7 @@ export default function RecommendationSection() {
         <div>
           <p className="font-bold">Human review required</p>
           <p className="mt-1 leading-6 text-emerald-800">
-            Recommendations are generated after the monthly reading cycle is completed and when relevant event context changes. A daily recovery check at 12:15 AM retries missed or failed analysis, and recommendations never automatically change service operations.
+            Recommendations use completed consumption history, the stored forecast, and relevant event context. They support administrative planning and never automatically change service operations.
             <span className="mt-1 block font-semibold">
               Recommendations generated: {formatAnalyticsGeneratedAt(recommendationGeneratedAt)}.
             </span>

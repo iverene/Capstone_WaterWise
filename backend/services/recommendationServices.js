@@ -2,17 +2,20 @@ import { generateGeminiContent } from "./geminiService.js";
 import { createHash } from "node:crypto";
 
 import {
-  getOverallMonthlyHistory,
+  getOverallMonthlyPeriodHistory,
   getOverallYearlyHistory,
-  getPerPurokMonthlyHistory,
+  getPerPurokMonthlyPeriodHistory,
   getPerPurokYearlyHistory,
-  getAllPuroksMonthlyHistory,
+  getAllPuroksMonthlyPeriodHistory,
   getAllPuroksYearlyHistory,
 } from "./consumptionServices.js";
 import { getPurokPredictionData } from "../models/consumptionModels.js";
 import { getRecommendationEventContext } from "../models/eventModels.js";
 import { eventAppliesToPurok } from "../utils/eventPolicy.js";
-import { getConsumptionSourceVersion } from "../models/predictionModels.js";
+import {
+  getConsumptionSourceVersion,
+  getReadingCoverageForPeriod,
+} from "../models/predictionModels.js";
 import {
   getLatestRecommendationGeneratedAt,
   getLatestStoredRecommendation,
@@ -127,7 +130,7 @@ const predictionValue = (prediction) => {
   return Number.isFinite(value) ? value : null;
 };
 
-const recommendationContext = (historical, prediction, period) => {
+export const recommendationContext = (historical, prediction, period) => {
   const values = (Array.isArray(historical) ? historical : [])
     .map(consumptionValue)
     .filter((value) => value !== null);
@@ -172,6 +175,9 @@ const recommendationContext = (historical, prediction, period) => {
   }
 
   return {
+    baselineMethod: period === "monthly"
+      ? "all-completed-months-average"
+      : "all-recorded-years-average",
     baselineRecordCount: values.length,
     baselineValue,
     difference,
@@ -193,7 +199,7 @@ const recommendationContext = (historical, prediction, period) => {
 const recommendationMetadata = (value) => {
   if (!isPlainObject(value)) return {};
   const metadata = {};
-  for (const key of ["sourcePeriod", "targetPeriod", "targetLabel"]) {
+  for (const key of ["baselineMethod", "sourcePeriod", "targetPeriod", "targetLabel"]) {
     if (value[key] != null && String(value[key]).trim()) metadata[key] = String(value[key]);
   }
   for (const key of [
@@ -449,16 +455,32 @@ const normalizeStoredRecommendation = (value, { scope, purok = undefined }) => {
 const generateRecommendations = (prompt, validate) =>
   generateGeminiContent(prompt, (responseText) => validate(parseGeminiResponse(responseText)));
 
-const monthlyHistoryForForecast = (fallback, forecast) => (
-  forecast?.method === "6-month-sma"
-  && Array.isArray(forecast.historicalInputs)
-  && forecast.historicalInputs.length === 6
-    ? forecast.historicalInputs.map((record) => ({
-        consumption: Number(record.consumption),
-        month: record.period,
-        period: record.period,
-      }))
-    : fallback
+export const filterCompletedMonthlyHistory = (historical, completedPeriods) => {
+  const allowedPeriods = completedPeriods instanceof Set
+    ? completedPeriods
+    : new Set(completedPeriods ?? []);
+  return (Array.isArray(historical) ? historical : []).filter((record) => (
+    allowedPeriods.has(String(record?.period ?? ""))
+  ));
+};
+
+const completedPeriodSet = async (periods) => {
+  const uniquePeriods = [...new Set(
+    (periods ?? []).map((period) => String(period ?? "")).filter(Boolean),
+  )].sort();
+  const coverages = await Promise.all(
+    uniquePeriods.map((period) => getReadingCoverageForPeriod(period)),
+  );
+  return new Set(
+    coverages
+      .filter((coverage) => coverage?.complete === true)
+      .map((coverage) => coverage.period),
+  );
+};
+
+const completedMonthlyHistory = async (historical) => filterCompletedMonthlyHistory(
+  historical,
+  await completedPeriodSet((historical ?? []).map((record) => record?.period)),
 );
 
 // ==========================================
@@ -467,9 +489,8 @@ const monthlyHistoryForForecast = (fallback, forecast) => (
 
 const generateOverallMonthlyRecommendationsUncached =
   async (forecast = null) => {
-    const historical = monthlyHistoryForForecast(
-      await getOverallMonthlyHistory(),
-      forecast,
+    const historical = await completedMonthlyHistory(
+      await getOverallMonthlyPeriodHistory(),
     );
 
     if (
@@ -482,9 +503,12 @@ const generateOverallMonthlyRecommendationsUncached =
 
     const context = recommendationContext(historical, forecast, "monthly");
     const targetYear = await resolveOverallMonthlyTargetYear();
+    const historicalYears = [...new Set(
+      historical.map((record) => yearOfPeriod(record.period)).filter(Number.isInteger),
+    )];
     const historicalEvents = await getRecommendationEventContext(
-      targetYear
-        ? { occurredOnly: true, statuses: ["Scheduled"], years: [targetYear] }
+      historicalYears.length > 0
+        ? { occurredOnly: true, statuses: ["Scheduled"], years: historicalYears }
         : { limit: 50, occurredOnly: true, statuses: ["Scheduled"] },
     );
     const targetEvents = await targetEventsForContext(context);
@@ -492,7 +516,7 @@ const generateOverallMonthlyRecommendationsUncached =
     const prompt = `
 You are an AI decision support assistant for a water utility administrator.
 
-Historical monthly water consumption${targetYear ? ` for ${targetYear}` : ""}:
+Historical monthly water consumption across all completed months${targetYear ? ` through ${targetYear}` : ""}:
 
 ${JSON.stringify(historical)}
 
@@ -668,10 +692,9 @@ const generatePerPurokMonthlyRecommendationsUncached =
     const normalizedPurok =
       purok.trim();
 
-    const historical =
-      await getPerPurokMonthlyHistory(
-        normalizedPurok
-      );
+    const historical = await completedMonthlyHistory(
+      await getPerPurokMonthlyPeriodHistory(normalizedPurok),
+    );
 
     if (
       !hasHistoricalData(
@@ -846,18 +869,20 @@ Expected format:
 
 const generateAllPuroksMonthlyRecommendationsUncached =
   async (forecasts = []) => {
-    const storedHistorical = await getAllPuroksMonthlyHistory();
+    const storedHistorical = await getAllPuroksMonthlyPeriodHistory();
     const forecastMap = new Map(
       (Array.isArray(forecasts) ? forecasts : [])
         .filter((item) => item?.purok)
         .map((item) => [item.purok, item]),
     );
+    const completedPeriods = await completedPeriodSet(
+      storedHistorical.flatMap((item) => (
+        (item.historical ?? []).map((record) => record?.period)
+      )),
+    );
     const historical = storedHistorical.map((item) => ({
       ...item,
-      historical: monthlyHistoryForForecast(
-        item.historical,
-        forecastMap.get(item.purok),
-      ),
+      historical: filterCompletedMonthlyHistory(item.historical, completedPeriods),
     }));
 
     if (
@@ -881,7 +906,11 @@ const generateAllPuroksMonthlyRecommendationsUncached =
       ]),
     );
     const eventYears = [...new Set(
-      historical.map((item) => Number(item.latestYear)).filter(Number.isFinite),
+      historical.flatMap((item) => (
+        item.historical
+          .map((record) => yearOfPeriod(record.period))
+          .filter(Number.isInteger)
+      )),
     )];
     const historicalEvents = await getAllPuroksEventContext(eventYears);
     const firstContext = Object.values(contextByPurok)[0] ?? null;
@@ -1084,7 +1113,7 @@ const getOrGenerateRecommendations = async (
   const baseSourceVersion = await getConsumptionSourceVersion();
   const sourceVersion = {
     ...baseSourceVersion,
-    signature: `recommendation-v4:${baseSourceVersion.signature}:forecast:${forecastFingerprint(forecast)}`,
+    signature: `recommendation-v5:all-history-baseline:${baseSourceVersion.signature}:forecast:${forecastFingerprint(forecast)}`,
   };
   const storedRecommendation = await getStoredRecommendation(
     cacheKey,

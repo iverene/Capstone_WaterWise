@@ -167,6 +167,24 @@ function SessionExpiryGuard() {
   return null;
 }
 
+function ScrollToTopOnRouteChange() {
+  const { pathname } = useLocation();
+
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+      window.scrollTo({
+        behavior: reduceMotion ? "auto" : "smooth",
+        left: 0,
+        top: 0,
+      });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [pathname]);
+
+  return null;
+}
+
 function getStoredAccount() {
   if (!hasAuthenticatedSession()) return null;
   const account = getSessionAccount();
@@ -697,6 +715,7 @@ export default function App() {
 
   return (
     <BrowserRouter>
+      <ScrollToTopOnRouteChange />
       <SessionExpiryGuard />
       <SessionInactivityGuard />
       <RateLimitToast />
