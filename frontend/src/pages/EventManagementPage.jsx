@@ -44,11 +44,28 @@ const MONTH_NAMES = [
   "December",
 ];
 const pad = (value) => String(value).padStart(2, "0");
+const monthOrdinal = (date) => date.getFullYear() * 12 + date.getMonth();
+const monthFromOrdinal = (value) => new Date(Math.floor(value / 12), value % 12, 1);
 const toDateKey = (date) =>
   `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 const parseDate = (value) => {
   const [year, month, day] = String(value ?? "").split("-").map(Number);
   return year && month && day ? new Date(year, month - 1, day) : null;
+};
+const addCalendarMonths = (dateKey, months) => {
+  const date = parseDate(dateKey);
+  if (!date) return "";
+  const targetMonth = new Date(date.getFullYear(), date.getMonth() + months, 1);
+  const finalDay = new Date(
+    targetMonth.getFullYear(),
+    targetMonth.getMonth() + 1,
+    0,
+  ).getDate();
+  return toDateKey(new Date(
+    targetMonth.getFullYear(),
+    targetMonth.getMonth(),
+    Math.min(date.getDate(), finalDay),
+  ));
 };
 const formatFullDate = (value) => {
   const date = typeof value === "string" ? parseDate(value) : value;
@@ -102,7 +119,7 @@ function EventStatus({ event }) {
   );
 }
 
-function EventDialog({ defaultDate, event, isOpen, minimumDate, minimumTime, onClose, onSubmit, submitting }) {
+function EventDialog({ defaultDate, event, isOpen, maximumDate, minimumDate, minimumTime, onClose, onSubmit, submitting }) {
   return (
     <Modal
       bodyClassName="min-h-0 flex-1 overflow-y-auto p-5 sm:p-6"
@@ -119,6 +136,7 @@ function EventDialog({ defaultDate, event, isOpen, minimumDate, minimumTime, onC
           <EventForm
             defaultDate={defaultDate}
             initialEvent={event}
+            maximumDate={maximumDate}
             minimumDate={minimumDate}
             minimumTime={minimumTime}
             onCancel={onClose}
@@ -220,6 +238,11 @@ export default function EventManagementPage() {
   const [todayKey, setTodayKey] = useState(manilaToday());
   const [currentTime, setCurrentTime] = useState(manilaTimeNow());
   const today = useMemo(() => parseDate(todayKey), [todayKey]);
+  const maximumScheduleDate = useMemo(() => addCalendarMonths(todayKey, 6), [todayKey]);
+  const maximumScheduleMonth = useMemo(
+    () => parseDate(maximumScheduleDate),
+    [maximumScheduleDate],
+  );
   const [events, setEvents] = useState([]);
   const [currentMonth, setCurrentMonth] = useState(
     () => new Date(today.getFullYear(), today.getMonth(), 1),
@@ -231,12 +254,34 @@ export default function EventManagementPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const currentMonthRef = useRef(currentMonth);
+  useEffect(() => {
+    currentMonthRef.current = currentMonth;
+  }, [currentMonth]);
+  const todayMonthOrdinal = monthOrdinal(today);
+  const maximumMonthOrdinal = monthOrdinal(maximumScheduleMonth);
+  const ensureVisibleMonthIsAvailable = useCallback((records) => {
+    const visibleMonth = currentMonthRef.current;
+    const visibleOrdinal = monthOrdinal(visibleMonth);
+    if (visibleOrdinal >= todayMonthOrdinal && visibleOrdinal <= maximumMonthOrdinal) return;
+    const hasEvent = records.some((event) => {
+      const eventDate = parseDate(event.date);
+      return eventDate && monthOrdinal(eventDate) === visibleOrdinal;
+    });
+    if (hasEvent) return;
+    const current = new Date(today.getFullYear(), today.getMonth(), 1);
+    currentMonthRef.current = current;
+    setCurrentMonth(current);
+    setSelectedDate(todayKey);
+  }, [maximumMonthOrdinal, today, todayKey, todayMonthOrdinal]);
 
   const loadEvents = useCallback(async () => {
     try {
       setLoading(true);
       setError("");
-      setEvents(await fetchEvents());
+      const records = await fetchEvents();
+      setEvents(records);
+      ensureVisibleMonthIsAvailable(records);
     } catch (requestError) {
       setError(
         requestError?.response?.data?.message ?? requestError.message ?? "Unable to load events.",
@@ -244,7 +289,7 @@ export default function EventManagementPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [ensureVisibleMonthIsAvailable]);
 
   useEffect(() => {
     let active = true;
@@ -253,6 +298,7 @@ export default function EventManagementPage() {
         .then((records) => {
           if (active) {
             setEvents(records);
+            ensureVisibleMonthIsAvailable(records);
             setError("");
           }
         })
@@ -274,7 +320,7 @@ export default function EventManagementPage() {
       active = false;
       window.clearInterval(intervalId);
     };
-  }, []);
+  }, [ensureVisibleMonthIsAvailable]);
 
   useEffect(() => {
     const refreshManilaClock = () => {
@@ -285,9 +331,11 @@ export default function EventManagementPage() {
     return () => window.clearInterval(timer);
   }, []);
 
-  const eventIsPast = useCallback(
-    (event) => event.date < todayKey || (event.date === todayKey && event.time < currentTime),
-    [currentTime, todayKey],
+  const eventIsReadOnly = useCallback(
+    (event) => event.date > maximumScheduleDate
+      || event.date < todayKey
+      || (event.date === todayKey && event.time < currentTime),
+    [currentTime, maximumScheduleDate, todayKey],
   );
 
   const eventsByDate = useMemo(() => {
@@ -299,6 +347,30 @@ export default function EventManagementPage() {
     grouped.forEach((records) => records.sort((first, second) => first.time.localeCompare(second.time)));
     return grouped;
   }, [events]);
+  const eventMonthOrdinals = useMemo(() => new Set(
+    events
+      .map((event) => parseDate(event.date))
+      .filter(Boolean)
+      .map(monthOrdinal),
+  ), [events]);
+  const availableMonthOrdinals = useMemo(() => {
+    const available = new Set(eventMonthOrdinals);
+    for (let value = todayMonthOrdinal; value <= maximumMonthOrdinal; value += 1) {
+      available.add(value);
+    }
+    return available;
+  }, [eventMonthOrdinals, maximumMonthOrdinal, todayMonthOrdinal]);
+  const monthIsAvailable = useCallback((date) => {
+    return availableMonthOrdinals.has(monthOrdinal(date));
+  }, [availableMonthOrdinals]);
+  const adjacentAvailableMonth = useCallback((direction) => {
+    const visibleOrdinal = monthOrdinal(currentMonth);
+    const orderedMonths = [...availableMonthOrdinals].sort((first, second) => first - second);
+    const adjacent = direction < 0
+      ? orderedMonths.filter((value) => value < visibleOrdinal).at(-1)
+      : orderedMonths.find((value) => value > visibleOrdinal);
+    return adjacent === undefined ? null : monthFromOrdinal(adjacent);
+  }, [availableMonthOrdinals, currentMonth]);
 
   const calendarDays = useMemo(() => {
     const firstDay = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), 1);
@@ -325,12 +397,28 @@ export default function EventManagementPage() {
     const eventYears = events
       .map((event) => Number(String(event.date ?? "").slice(0, 4)))
       .filter((year) => Number.isInteger(year) && year >= 1000 && year <= 9999);
-    return [...new Set([...eventYears, currentMonth.getFullYear()])]
+    return [...new Set([
+      ...eventYears,
+      currentMonth.getFullYear(),
+      maximumScheduleMonth.getFullYear(),
+    ])]
       .sort((first, second) => second - first);
-  }, [currentMonth, events]);
+  }, [currentMonth, events, maximumScheduleMonth]);
+  const calendarMonthOptions = useMemo(() => MONTH_NAMES.map((month, index) => {
+    const candidate = new Date(currentMonth.getFullYear(), index, 1);
+    return {
+      disabled: !monthIsAvailable(candidate),
+      label: month,
+      value: index,
+    };
+  }), [currentMonth, monthIsAvailable]);
 
   const openCreateDialog = (date = selectedDate) => {
-    const allowedDate = date && date >= todayKey ? date : todayKey;
+    const allowedDate = date < todayKey
+      ? todayKey
+      : date > maximumScheduleDate
+        ? maximumScheduleDate
+        : date;
     setDialog({ isOpen: true, event: null, date: allowedDate });
   };
   const openEditDialog = (event) =>
@@ -345,7 +433,7 @@ export default function EventManagementPage() {
     if (window.matchMedia("(min-width: 1024px)").matches) return;
     const dayEvents = eventsByDate.get(key) ?? [];
     if (dayEvents.length === 0) {
-      if (key >= todayKey) openCreateDialog(key);
+      if (key >= todayKey && key <= maximumScheduleDate) openCreateDialog(key);
       return;
     }
     setInfoDateKey(key);
@@ -395,7 +483,9 @@ export default function EventManagementPage() {
       setError("");
       await deleteEventRequest(eventId);
       setDeleteConfirmation(null);
-      setEvents((current) => current.filter((event) => event.id !== eventId));
+      const remainingEvents = events.filter((event) => event.id !== eventId);
+      setEvents(remainingEvents);
+      ensureVisibleMonthIsAvailable(remainingEvents);
       toast.success("Event deleted", `${eventTitle} was removed from the calendar.`);
     } catch (requestError) {
       const message = requestError?.response?.data?.message ?? requestError.message ?? "Unable to delete the event.";
@@ -405,7 +495,8 @@ export default function EventManagementPage() {
   };
 
   const changeMonth = (offset) => {
-    const nextMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + offset, 1);
+    const nextMonth = adjacentAvailableMonth(offset);
+    if (!nextMonth) return;
     setCurrentMonth(nextMonth);
     setSelectedDate(toDateKey(nextMonth));
   };
@@ -428,7 +519,14 @@ export default function EventManagementPage() {
   };
 
   const selectCalendarPeriod = (year, month) => {
-    const nextMonth = new Date(year, month, 1);
+    let nextMonth = new Date(year, month, 1);
+    if (!monthIsAvailable(nextMonth)) {
+      const availableInYear = [...availableMonthOrdinals]
+        .filter((value) => Math.floor(value / 12) === year)
+        .sort((first, second) => first - second);
+      if (availableInYear.length === 0) return;
+      nextMonth = monthFromOrdinal(availableInYear.at(-1));
+    }
     setCurrentMonth(nextMonth);
     setSelectedDate(toDateKey(nextMonth));
   };
@@ -478,7 +576,8 @@ export default function EventManagementPage() {
                 <div className="mt-2 flex items-center gap-2">
                   <button
                     aria-label="Previous month"
-                    className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-water-600 sm:flex"
+                    className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-water-600 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-300 disabled:hover:bg-white sm:flex"
+                    disabled={!adjacentAvailableMonth(-1)}
                     onClick={() => changeMonth(-1)}
                     type="button"
                   >
@@ -490,7 +589,7 @@ export default function EventManagementPage() {
                     onValueChange={(month) =>
                       selectCalendarPeriod(currentMonth.getFullYear(), Number(month))
                     }
-                    options={MONTH_NAMES.map((month, index) => ({ label: month, value: index }))}
+                    options={calendarMonthOptions}
                     value={currentMonth.getMonth()}
                   />
                   <Dropdown
@@ -505,7 +604,8 @@ export default function EventManagementPage() {
                   />
                   <button
                     aria-label="Next month"
-                    className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-water-600 sm:flex"
+                    className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-water-600 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-300 disabled:hover:bg-white sm:flex"
+                    disabled={!adjacentAvailableMonth(1)}
                     onClick={() => changeMonth(1)}
                     type="button"
                   >
@@ -550,6 +650,7 @@ export default function EventManagementPage() {
                 const inCurrentMonth = date.getMonth() === currentMonth.getMonth();
                 const selected = key === selectedDate;
                 const isToday = key === todayKey;
+                const outsideScheduleWindow = key < todayKey || key > maximumScheduleDate;
 
                 return (
                   <div
@@ -564,7 +665,9 @@ export default function EventManagementPage() {
                         selected
                           ? "bg-water-50 hover:bg-water-100"
                           : inCurrentMonth
-                            ? "bg-white hover:bg-slate-50"
+                            ? outsideScheduleWindow
+                              ? "bg-slate-50 text-slate-400"
+                              : "bg-white hover:bg-slate-50"
                             : "bg-slate-50/70 hover:bg-slate-100"
                       }`}
                       onClick={() => handleDayTap(key)}
@@ -628,7 +731,7 @@ export default function EventManagementPage() {
                     : "No events scheduled"}
                 </p>
               </div>
-              {selectedDate >= todayKey && (
+              {selectedDate >= todayKey && selectedDate <= maximumScheduleDate && (
                 <button
                   aria-label={`Add event on ${formatFullDate(selectedDate)}`}
                   className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-water-600 text-white hover:bg-water-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-water-600 focus-visible:ring-offset-2"
@@ -653,7 +756,7 @@ export default function EventManagementPage() {
                       : setDeleteConfirmation(event.id)
                   }
                   onEdit={() => openEditDialog(event)}
-                  readOnly={eventIsPast(event)}
+                  readOnly={eventIsReadOnly(event)}
                 />
               ))}
 
@@ -670,7 +773,7 @@ export default function EventManagementPage() {
                       ? "Past dates are available for historical viewing only."
                       : "Add an activity or select another date to review its schedule."}
                   </p>
-                  {selectedDate >= todayKey && (
+                  {selectedDate >= todayKey && selectedDate <= maximumScheduleDate && (
                     <button
                       className="mt-4 min-h-11 rounded-xl bg-water-50 px-4 text-sm font-bold text-water-700 hover:bg-water-100"
                       onClick={() => openCreateDialog(selectedDate)}
@@ -731,7 +834,7 @@ export default function EventManagementPage() {
                 closeInfoPopup();
                 openEditDialog(event);
               }}
-              readOnly={eventIsPast(event)}
+              readOnly={eventIsReadOnly(event)}
             />
           ))}
         </div>
@@ -741,6 +844,7 @@ export default function EventManagementPage() {
         defaultDate={dialog.date}
         event={dialog.event}
         isOpen={dialog.isOpen}
+        maximumDate={maximumScheduleDate}
         minimumDate={todayKey}
         minimumTime={currentTime}
         onClose={closeDialog}

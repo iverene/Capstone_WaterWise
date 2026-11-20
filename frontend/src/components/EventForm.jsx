@@ -71,6 +71,7 @@ function initialValues(initialEvent, defaultDate) {
 export default function EventForm({
   defaultDate = "",
   initialEvent,
+  maximumDate = "",
   minimumDate = "",
   minimumTime = "",
   onCancel,
@@ -126,6 +127,8 @@ export default function EventForm({
     if (!event.date) nextErrors.date = "Select the event date.";
     else if (minimumDate && event.date < minimumDate) {
       nextErrors.date = "Events can only be scheduled for today or a future date.";
+    } else if (maximumDate && event.date > maximumDate) {
+      nextErrors.date = "Events can only be scheduled up to six months in advance.";
     }
     if (!event.time) nextErrors.time = "Select the event time.";
     else if (event.date === minimumDate && minimumTime && event.time < minimumTime) {
@@ -189,6 +192,7 @@ export default function EventForm({
               {...accessibility("date")}
               className={fieldClass("date", "ww-picker-only pl-11 font-mono tabular-nums")}
               id="event-date"
+              max={maximumDate || undefined}
               min={minimumDate || undefined}
               name="date"
               onChange={handleChange}
