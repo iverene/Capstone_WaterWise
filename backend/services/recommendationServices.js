@@ -145,6 +145,20 @@ const recommendationContext = (historical, prediction, period) => {
   let sourcePeriod = prediction?.sourcePeriod ?? null;
   let targetPeriod = prediction?.targetPeriod ?? null;
   let targetLabel = prediction?.targetLabel ?? null;
+  const predictionCoverage = prediction?.readingCoverage;
+  const hasReadingCoverage = predictionCoverage
+    && Number.isInteger(Number(predictionCoverage.recorded))
+    && Number.isInteger(Number(predictionCoverage.expected));
+  const readingCoverage = hasReadingCoverage
+    ? {
+        complete: Boolean(predictionCoverage.complete),
+        expected: Number(predictionCoverage.expected),
+        recorded: Number(predictionCoverage.recorded),
+      }
+    : null;
+  const forecastStatus = readingCoverage
+    ? (readingCoverage.complete ? "complete" : "preliminary")
+    : null;
   if (period === "yearly") {
     const years = (Array.isArray(historical) ? historical : [])
       .map((record) => Number(record?.year))
@@ -159,8 +173,10 @@ const recommendationContext = (historical, prediction, period) => {
     baselineRecordCount: values.length,
     baselineValue,
     difference,
+    forecastStatus,
     forecastValue,
     percentageDifference,
+    readingCoverage,
     sourcePeriod,
     targetLabel,
     targetPeriod,
@@ -190,6 +206,63 @@ const withRecommendationContext = (recommendation, context) => ({
   ...recommendation,
   ...context,
 });
+
+const WHOLE_METRIC_FORMATTER = new Intl.NumberFormat("en-PH", {
+  maximumFractionDigits: 0,
+});
+const PERCENTAGE_METRIC_FORMATTER = new Intl.NumberFormat("en-PH", {
+  maximumFractionDigits: 1,
+});
+
+const formatRecommendationEvidence = (context, period) => {
+  if (
+    context?.baselineValue == null
+    || context?.forecastValue == null
+    || context?.difference == null
+  ) return "";
+  const baseline = Number(context?.baselineValue);
+  const forecast = Number(context?.forecastValue);
+  const difference = Number(context?.difference);
+  if (![baseline, forecast, difference].every(Number.isFinite)) return "";
+
+  const historicalPeriod = period === "yearly" ? "yearly" : "monthly";
+  const coverage = context?.readingCoverage;
+  const isPreliminary = period === "monthly"
+    && context?.forecastStatus === "preliminary"
+    && Number.isInteger(Number(coverage?.recorded))
+    && Number.isInteger(Number(coverage?.expected))
+    && Number(coverage.expected) > 0;
+  const forecastPhrase = isPreliminary
+    ? `Based on the preliminary forecast from ${Number(coverage.recorded)} of ${Number(coverage.expected)} recorded readings, forecasted consumption is ${WHOLE_METRIC_FORMATTER.format(forecast)} m³`
+    : `Forecasted consumption is ${WHOLE_METRIC_FORMATTER.format(forecast)} m³`;
+  const baselinePhrase = `the historical ${historicalPeriod} average of ${WHOLE_METRIC_FORMATTER.format(baseline)} m³`;
+
+  if (difference === 0) {
+    return `${forecastPhrase}, equal to ${baselinePhrase}.`;
+  }
+
+  const direction = difference > 0 ? "higher" : "lower";
+  const absoluteDifference = WHOLE_METRIC_FORMATTER.format(Math.abs(difference));
+  const percentage = context?.percentageDifference == null
+    ? null
+    : Number(context.percentageDifference);
+  const percentagePhrase = percentage !== null && Number.isFinite(percentage)
+    ? ` or ${PERCENTAGE_METRIC_FORMATTER.format(Math.abs(percentage))}%`
+    : "";
+  return `${forecastPhrase}, approximately ${absoluteDifference} m³${percentagePhrase} ${direction} than ${baselinePhrase}.`;
+};
+
+const withRecommendationEvidence = (recommendation, context, period) => {
+  const evidence = formatRecommendationEvidence(context, period);
+  if (!evidence) return recommendation;
+  return {
+    ...recommendation,
+    recommendations: recommendation.recommendations.map((item) => ({
+      ...item,
+      description: `${evidence} ${item.description}`.trim(),
+    })),
+  };
+};
 
 const forecastFingerprint = (forecast) => createHash("sha256")
   .update(JSON.stringify(forecast ?? null))
@@ -418,9 +491,9 @@ Generate only practical and actionable administrative recommendations for ${cont
 
 Rules:
 - Use the complete supplied historical series; do not reduce the analysis to the baseline value alone.
-- Use the backend-computed baseline, forecast, difference, and percentage difference only as internal decision context.
-- Do not mention or expose the baseline, forecast value, numerical or percentage difference, comparison classification (including "negligible", "significant", "stable", "increase", or "decrease"), or calculation in the summary, title, or description.
-- Present only the practical administrative action and its operational purpose.
+- Use the backend-computed baseline, forecast, difference, and percentage difference as decision context for selecting the appropriate action.
+- Do not invent, recalculate, quote, or repeat numerical metrics in the generated summary, title, or description. The backend will prepend the trusted numerical comparison to the final description.
+- Generate a practical administrative action, its operational purpose, and any necessary verification or follow-up steps.
 - Before finalizing the recommendation, check whether a listed historical event aligns with a past change or a scheduled target-period event is relevant to planning.
 - You may mention a relevant event as possible context (for example, "coincided with <event title> on <date>") but do not assert that the event caused the change.
 - If no event aligns with the trend, ignore the events section.
@@ -428,8 +501,8 @@ Rules:
 - Do not speculate about leaks, illegal connections, damaged pipes, faulty meters, weather conditions, or population growth unless directly supported by the data.
 - If consumption remains stable, recommend routine monitoring and continued observation.
 - If consumption shows a noticeable increase or decrease, recommend appropriate administrative actions without assuming a cause.
-- Generate exactly one concise recommendation paragraph.
-- Keep every recommendation concise, practical, and actionable.
+- Generate exactly one practical and actionable recommendation.
+- Include the operational detail needed to make the action useful without unnecessary repetition.
 - Return only valid JSON.
 - Do not use Markdown code fences.
 - Do not include text outside the JSON.
@@ -454,7 +527,11 @@ Expected format:
       );
 
     return withRecommendationContext(
-      normalizeRecommendationResult(result),
+      withRecommendationEvidence(
+        normalizeRecommendationResult(result),
+        context,
+        "monthly",
+      ),
       context,
     );
   };
@@ -510,9 +587,9 @@ Generate only practical and actionable administrative recommendations for ${cont
 
 Rules:
 - Use the complete supplied historical series; do not reduce the analysis to the baseline value alone.
-- Use the backend-computed baseline, forecast, difference, and percentage difference only as internal decision context.
-- Do not mention or expose the baseline, forecast value, numerical or percentage difference, comparison classification (including "negligible", "significant", "stable", "increase", or "decrease"), or calculation in the summary, title, or description.
-- Present only the practical administrative action and its operational purpose.
+- Use the backend-computed baseline, forecast, difference, and percentage difference as decision context for selecting the appropriate action.
+- Do not invent, recalculate, quote, or repeat numerical metrics in the generated summary, title, or description. The backend will prepend the trusted numerical comparison to the final description.
+- Generate a practical administrative action, its operational purpose, and any necessary verification or follow-up steps.
 - Before finalizing the recommendation, check whether a listed historical event aligns with a past change or a scheduled target-year event is relevant to planning.
 - You may mention a relevant event as possible context (for example, "coincided with <event title> on <date>") but do not assert that the event caused the change.
 - If no event aligns with the trend, ignore the events section.
@@ -520,8 +597,8 @@ Rules:
 - Do not speculate about leaks, illegal connections, damaged pipes, faulty meters, weather conditions, or population growth unless directly supported by the data.
 - If consumption remains stable, recommend routine monitoring and continued observation.
 - If consumption shows a noticeable increase or decrease, recommend appropriate administrative actions without assuming a cause.
-- Generate exactly one concise recommendation paragraph.
-- Keep every recommendation concise, practical, and actionable.
+- Generate exactly one practical and actionable recommendation.
+- Include the operational detail needed to make the action useful without unnecessary repetition.
 - Return only valid JSON.
 - Do not use Markdown code fences.
 - Do not include text outside the JSON.
@@ -546,7 +623,11 @@ Expected format:
       );
 
     return withRecommendationContext(
-      normalizeRecommendationResult(result),
+      withRecommendationEvidence(
+        normalizeRecommendationResult(result),
+        context,
+        "yearly",
+      ),
       context,
     );
   };
@@ -613,8 +694,8 @@ Rules:
 - Do not speculate about leaks, illegal connections, damaged pipes, faulty meters, weather conditions, or population growth unless directly supported by the data.
 - If consumption remains stable, recommend routine monitoring and continued observation.
 - If consumption shows a noticeable increase or decrease, recommend appropriate administrative actions without assuming a cause.
-- Generate exactly one concise recommendation paragraph.
-- Keep every recommendation concise, practical, and actionable.
+- Generate exactly one practical and actionable recommendation.
+- Include the operational detail needed to make the action useful without unnecessary repetition.
 - Return only valid JSON.
 - Do not use Markdown code fences.
 - Do not include text outside the JSON.
@@ -706,8 +787,8 @@ Rules:
 - Do not speculate about leaks, illegal connections, damaged pipes, faulty meters, weather conditions, or population growth unless directly supported by the data.
 - If consumption remains stable, recommend routine monitoring and continued observation.
 - If consumption shows a noticeable increase or decrease, recommend appropriate administrative actions without assuming a cause.
-- Generate exactly one concise recommendation paragraph.
-- Keep every recommendation concise, practical, and actionable.
+- Generate exactly one practical and actionable recommendation.
+- Include the operational detail needed to make the action useful without unnecessary repetition.
 - Return only valid JSON.
 - Do not use Markdown code fences.
 - Do not include text outside the JSON.
@@ -802,9 +883,9 @@ Generate only practical and actionable administrative recommendations for every 
 
 Rules:
 - Use each purok's complete supplied historical series; do not reduce the analysis to the baseline value alone.
-- Use each purok's backend-computed baseline, forecast, difference, and percentage difference only as internal decision context.
-- Do not mention or expose the baseline, forecast value, numerical or percentage difference, comparison classification (including "negligible", "significant", "stable", "increase", or "decrease"), or calculation in any summary, title, or description.
-- Present only the practical administrative action and its operational purpose.
+- Use each purok's backend-computed baseline, forecast, difference, and percentage difference as decision context for selecting the appropriate action.
+- Do not invent, recalculate, quote, or repeat numerical metrics in any generated summary, title, or description. The backend will prepend each purok's trusted numerical comparison to its final description.
+- Generate a practical administrative action, its operational purpose, and any necessary verification or follow-up steps for each purok.
 - Return exactly one result for every supplied purok.
 - Preserve every purok name exactly.
 - For each purok, consider only events whose location matches that purok or is All Puroks.
@@ -815,8 +896,8 @@ Rules:
 - Do not speculate about leaks, illegal connections, damaged pipes, faulty meters, weather conditions, or population growth unless directly supported by the data.
 - If a purok has stable consumption, recommend routine monitoring and continued observation.
 - If a purok shows a noticeable increase or decrease, recommend appropriate administrative actions without assuming a cause.
-- Generate exactly one concise recommendation paragraph for each purok.
-- Keep every recommendation concise, practical, and actionable.
+- Generate exactly one practical and actionable recommendation for each purok.
+- Include the operational detail needed to make each action useful without unnecessary repetition.
 - Return only a valid JSON array.
 - Do not use Markdown code fences.
 - Do not include text outside the JSON.
@@ -843,8 +924,13 @@ Expected format:
         (value) => normalizeRecommendationList(value, puroks),
       );
 
-    return normalizeRecommendationList(result, puroks).map((item) =>
-      withRecommendationContext(item, contextByPurok[item.purok] ?? {}));
+    return normalizeRecommendationList(result, puroks).map((item) => {
+      const context = contextByPurok[item.purok] ?? {};
+      return withRecommendationContext(
+        withRecommendationEvidence(item, context, "monthly"),
+        context,
+      );
+    });
   };
 
 // ==========================================
@@ -914,9 +1000,9 @@ Generate only practical and actionable administrative recommendations for every 
 
 Rules:
 - Use each purok's complete supplied historical series; do not reduce the analysis to the baseline value alone.
-- Use each purok's backend-computed baseline, forecast, difference, and percentage difference only as internal decision context.
-- Do not mention or expose the baseline, forecast value, numerical or percentage difference, comparison classification (including "negligible", "significant", "stable", "increase", or "decrease"), or calculation in any summary, title, or description.
-- Present only the practical administrative action and its operational purpose.
+- Use each purok's backend-computed baseline, forecast, difference, and percentage difference as decision context for selecting the appropriate action.
+- Do not invent, recalculate, quote, or repeat numerical metrics in any generated summary, title, or description. The backend will prepend each purok's trusted numerical comparison to its final description.
+- Generate a practical administrative action, its operational purpose, and any necessary verification or follow-up steps for each purok.
 - Return exactly one result for every supplied purok.
 - Preserve every purok name exactly.
 - For each purok, consider only events whose location matches that purok or is All Puroks.
@@ -927,8 +1013,8 @@ Rules:
 - Do not speculate about leaks, illegal connections, damaged pipes, faulty meters, weather conditions, or population growth unless directly supported by the data.
 - If a purok has stable consumption, recommend routine monitoring and continued observation.
 - If a purok shows a noticeable increase or decrease, recommend appropriate administrative actions without assuming a cause.
-- Generate exactly one concise recommendation paragraph for each purok.
-- Keep every recommendation concise, practical, and actionable.
+- Generate exactly one practical and actionable recommendation for each purok.
+- Include the operational detail needed to make each action useful without unnecessary repetition.
 - Return only a valid JSON array.
 - Do not use Markdown code fences.
 - Do not include text outside the JSON.
@@ -955,8 +1041,13 @@ Expected format:
         (value) => normalizeRecommendationList(value, puroks),
       );
 
-    return normalizeRecommendationList(result, puroks).map((item) =>
-      withRecommendationContext(item, contextByPurok[item.purok] ?? {}));
+    return normalizeRecommendationList(result, puroks).map((item) => {
+      const context = contextByPurok[item.purok] ?? {};
+      return withRecommendationContext(
+        withRecommendationEvidence(item, context, "yearly"),
+        context,
+      );
+    });
   };
 
 const getOrGenerateRecommendations = async (
@@ -966,7 +1057,7 @@ const getOrGenerateRecommendations = async (
   const baseSourceVersion = await getConsumptionSourceVersion();
   const sourceVersion = {
     ...baseSourceVersion,
-    signature: `recommendation-v3:${baseSourceVersion.signature}:forecast:${forecastFingerprint(forecast)}`,
+    signature: `recommendation-v4:${baseSourceVersion.signature}:forecast:${forecastFingerprint(forecast)}`,
   };
   const storedRecommendation = await getStoredRecommendation(
     cacheKey,
